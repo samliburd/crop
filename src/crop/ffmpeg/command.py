@@ -818,15 +818,27 @@ def build_snapshot_command(
 def build_thumbnail_strip_command(
     source: Path, output: Path, *, duration: float, tiles: int, height: int = 48
 ) -> list[str]:
-    """Build the argv that renders `tiles` evenly spaced thumbnails into one JPEG strip."""
+    """Build the argv that renders `tiles` evenly spaced thumbnails into one JPEG strip.
+
+    Each tile is its own fast-seeked input (cheap on long files, unlike decoding every
+    frame), scaled to `height` and stacked side by side.
+    """
     tiles = max(2, min(120, int(tiles)))
     height = max(16, min(240, int(height)))
-    graph = f"fps={tiles}/{max(0.1, duration):.3f},scale=-2:{height},tile={tiles}x1"
-    return [
-        "ffmpeg", "-hide_banner", "-nostdin", "-loglevel", "error", "-y",
-        "-skip_frame", "nokey", "-i", str(source), "-an", "-vf", graph,
-        "-frames:v", "1", "-q:v", "5", str(output),
-    ]
+    last = max(0.0, duration - 0.1)
+    cmd = ["ffmpeg", "-hide_banner", "-nostdin", "-loglevel", "error", "-y"]
+    for i in range(tiles):
+        t = min(last, (i + 0.5) / tiles * duration)
+        cmd.extend(["-ss", f"{t:.3f}", "-i", str(source)])
+    scaled = "".join(f"[{i}:v]scale=-2:{height},setsar=1[t{i}];" for i in range(tiles))
+    stacked = "".join(f"[t{i}]" for i in range(tiles))
+    cmd.extend(
+        [
+            "-an", "-filter_complex", f"{scaled}{stacked}hstack=inputs={tiles}[strip]",
+            "-map", "[strip]", "-frames:v", "1", "-q:v", "5", str(output),
+        ]
+    )
+    return cmd
 
 
 def build_waveform_command(source: Path, output: Path, *, width: int = 2000, height: int = 48) -> list[str]:

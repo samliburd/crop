@@ -74,6 +74,9 @@ const el = {
   segmentSummary: document.getElementById('segment-summary'),
   segmentList: document.getElementById('segment-list'),
   segmentLayer: document.getElementById('segment-layer'),
+  timelineTrack: document.getElementById('timeline-track'),
+  timelineThumbs: document.getElementById('timeline-thumbs'),
+  timelineWave: document.getElementById('timeline-wave'),
   gifOptions: document.getElementById('gif-options'),
   videoOptions: document.getElementById('video-options'),
   webmOptions: document.getElementById('webm-options'),
@@ -116,6 +119,7 @@ const state = {
   segments: [],
   presets: [],
   applyingPreset: false,
+  thumbKey: null,
   frameFetchController: null,
 };
 
@@ -355,6 +359,7 @@ function loadVideoEntry(entry) {
   }
   state.segments = [];
   renderSegments();
+  loadTimelineVisuals(entry);
 
   cropOverlay.setDimensions(meta.display_width, meta.display_height, true);
   trimBar.setDuration(meta.duration, meta.fps);
@@ -720,6 +725,50 @@ function populatePresets(presets) {
     el.selectPreset.appendChild(opt);
   }
 }
+
+// Timeline lanes: thumbnail strip sized to the track so tiles keep the video's aspect ratio,
+// and an audio waveform. Both are generated lazily by the server and cached per video.
+const THUMB_HEIGHT = 36; // must match THUMB_HEIGHT in server.py and .timeline-thumbs in styles.css
+
+function requestThumbnails() {
+  const video = state.video;
+  if (!video) return;
+  const { display_width: dw, display_height: dh } = video.metadata;
+  const trackWidth = el.timelineThumbs.clientWidth;
+  if (!trackWidth) return;
+  const tiles = Math.max(2, Math.min(120, Math.round(trackWidth / (THUMB_HEIGHT * (dw / dh)))));
+  const key = `${video.video_id}:${tiles}`;
+  if (state.thumbKey === key) return;
+  state.thumbKey = key;
+  const url = `/api/videos/${video.video_id}/timeline/thumbnails?tiles=${tiles}`;
+  const img = new Image();
+  img.onload = () => {
+    if (state.thumbKey === key) el.timelineThumbs.style.backgroundImage = `url("${url}")`;
+  };
+  img.src = url;
+}
+
+function loadTimelineVisuals(entry) {
+  state.thumbKey = null;
+  el.timelineThumbs.style.backgroundImage = '';
+  el.timelineWave.style.removeProperty('--wave-url');
+  el.timelineWave.hidden = !entry.metadata.has_audio;
+  requestThumbnails();
+  if (entry.metadata.has_audio) {
+    const url = `/api/videos/${entry.video_id}/timeline/waveform`;
+    const img = new Image();
+    img.onload = () => {
+      if (state.video?.video_id === entry.video_id) el.timelineWave.style.setProperty('--wave-url', `url("${url}")`);
+    };
+    img.src = url;
+  }
+}
+
+let thumbResizeTimer = null;
+new ResizeObserver(() => {
+  clearTimeout(thumbResizeTimer);
+  thumbResizeTimer = setTimeout(requestThumbnails, 300);
+}).observe(el.timelineTrack);
 
 // Keep-segments: several ranges concatenated into one output. They override the single trim range.
 function subtractRange(seg, cutStart, cutEnd) {

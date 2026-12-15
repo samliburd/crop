@@ -332,3 +332,31 @@ def test_api_cropdetect_finds_black_bars(letterboxed_video: Path, sample_video: 
     with TestClient(clean) as client:
         video_id = client.get("/api/videos/current").json()["video"]["video_id"]
         assert client.post(f"/api/videos/{video_id}/cropdetect").json()["borders_found"] is False
+
+
+def test_api_timeline_thumbnails_and_waveform(
+    sample_video: Path, letterboxed_video: Path, tmp_path: Path
+) -> None:
+    app = create_app(initial_video=sample_video)
+    with TestClient(app) as client:
+        video_id = client.get("/api/videos/current").json()["video"]["video_id"]
+
+        thumbs = client.get(f"/api/videos/{video_id}/timeline/thumbnails?tiles=6")
+        assert thumbs.status_code == 200 and thumbs.headers["content-type"] == "image/jpeg"
+        assert thumbs.content[:2] == b"\xff\xd8"
+        strip = tmp_path / "strip.jpg"
+        strip.write_bytes(thumbs.content)
+        meta = probe_video(strip)
+        assert (meta.display_width, meta.display_height) == (6 * 64, 36)  # 6 tiles of 64x36 (16:9 at 36 px)
+        assert client.get(f"/api/videos/{video_id}/timeline/thumbnails?tiles=abc").status_code == 400
+
+        wave = client.get(f"/api/videos/{video_id}/timeline/waveform")
+        assert wave.status_code == 200 and wave.headers["content-type"] == "image/png"
+        assert wave.content[:8] == b"\x89PNG\r\n\x1a\n"
+        assert client.get(f"/api/videos/{video_id}/timeline/bogus").status_code == 404
+        assert client.get("/api/videos/nope/timeline/waveform").status_code == 404
+
+    silent = create_app(initial_video=letterboxed_video)  # generated without an audio track
+    with TestClient(silent) as client:
+        video_id = client.get("/api/videos/current").json()["video"]["video_id"]
+        assert client.get(f"/api/videos/{video_id}/timeline/waveform").status_code == 404

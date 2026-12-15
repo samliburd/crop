@@ -466,7 +466,7 @@ button {
 
 .timeline-track {
   position: relative;
-  height: 40px;
+  height: 64px;
   margin: 0 var(--space-3);
   border-radius: var(--md-sys-shape-corner-small);
   background: var(--md-sys-color-surface-container-lowest);
@@ -959,4 +959,37 @@ details:not([open]) > .section-header .chevron-open {
   background: color-mix(in srgb, var(--md-sys-color-tertiary) 32%, transparent);
   border-left: 2px solid var(--md-sys-color-tertiary);
   border-right: 2px solid var(--md-sys-color-tertiary);
+}
+
+/* Timeline lanes: thumbnail strip on top, audio waveform beneath (both lazily generated) */
+.timeline-thumbs,
+.timeline-wave {
+  position: absolute;
+  left: 0;
+  right: 0;
+  pointer-events: none;
+}
+
+.timeline-thumbs {
+  top: 0;
+  height: 36px;
+  background-size: 100% 100%;
+  background-repeat: no-repeat;
+  border-radius: var(--md-sys-shape-corner-small) var(--md-sys-shape-corner-small) 0 0;
+  opacity: 0.8;
+}
+
+.timeline-wave {
+  bottom: 0;
+  height: 24px;
+  background: var(--md-sys-color-primary);
+  opacity: 0.7;
+  -webkit-mask-image: var(--wave-url, none);
+  mask-image: var(--wave-url, none);
+  -webkit-mask-mode: luminance;
+  mask-mode: luminance;
+  -webkit-mask-size: 100% 100%;
+  mask-size: 100% 100%;
+  -webkit-mask-repeat: no-repeat;
+  mask-repeat: no-repeat;
 }

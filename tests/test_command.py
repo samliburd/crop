@@ -397,7 +397,10 @@ def test_snapshot_thumbnail_waveform_and_cropdetect_commands() -> None:
     )
 
     thumbs = build_thumbnail_strip_command(Path("in.mp4"), Path("t.jpg"), duration=30.0, tiles=12)
-    assert "fps=12/30.000,scale=-2:48,tile=12x1" in thumbs
+    assert thumbs.count("-ss") == 12 and thumbs.count("-i") == 12
+    assert thumbs[thumbs.index("-ss") + 1] == "1.250"  # centre of the first of 12 tiles over 30 s
+    graph = thumbs[thumbs.index("-filter_complex") + 1]
+    assert graph.endswith("hstack=inputs=12[strip]") and "[0:v]scale=-2:48,setsar=1[t0]" in graph
     wave = build_waveform_command(Path("in.mp4"), Path("w.png"), width=1000, height=40)
     assert "showwavespic=s=1000x40" in wave[wave.index("-filter_complex") + 1]
 

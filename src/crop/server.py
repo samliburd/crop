@@ -27,6 +27,8 @@ from crop.ffmpeg.command import (
     EXPORT_PRESETS,
     build_cropdetect_command,
     build_snapshot_command,
+    build_thumbnail_strip_command,
+    build_waveform_command,
     parse_cropdetect_output,
     build_export_commands,
     estimate_output_size_kb,
@@ -42,6 +44,7 @@ from crop.registry import VideoEntry, VideoRegistry, sanitize_filename
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 CHUNK_SIZE = 64 * 1024
 UPLOAD_CHUNK_SIZE = 1024 * 1024
+THUMB_HEIGHT = 36  # px; must match the timeline lane height in styles.css
 
 _MEDIA_TYPE_OVERRIDES = {
     ".mp4": "video/mp4",
@@ -333,6 +336,45 @@ def create_app(initial_video: Path | None = None) -> Starlette:
         return JSONResponse(
             {"crop": {"x": norm.x, "y": norm.y, "w": norm.w, "h": norm.h}, "borders_found": not full}
         )
+
+    async def timeline_image(request: Request) -> Response:
+        """Serve the cached thumbnail strip (`kind=thumbnails`) or audio waveform (`kind=waveform`)."""
+        entry = registry.get(request.path_params["video_id"])
+        if entry is None:
+            return JSONResponse({"error": "Video not found"}, status_code=404)
+        meta = entry.metadata
+        kind = request.path_params["kind"]
+
+        if kind == "thumbnails":
+            try:
+                tiles = max(2, min(120, int(request.query_params.get("tiles", "24"))))
+            except ValueError:
+                return JSONResponse({"error": "tiles must be an integer"}, status_code=400)
+            target = runner.cache_dir / f"{entry.video_id}_thumbs_{tiles}.jpg"
+            media_type = "image/jpeg"
+
+            def make_argv(out: Path) -> list[str]:
+                return build_thumbnail_strip_command(
+                    meta.path, out, duration=meta.duration, tiles=tiles, height=THUMB_HEIGHT
+                )
+
+        elif kind == "waveform":
+            if not meta.has_audio:
+                return JSONResponse({"error": "Video has no audio stream"}, status_code=404)
+            target = runner.cache_dir / f"{entry.video_id}_waveform.png"
+            media_type = "image/png"
+
+            def make_argv(out: Path) -> list[str]:
+                return build_waveform_command(meta.path, out)
+
+        else:
+            return JSONResponse({"error": "Unknown timeline image"}, status_code=404)
+
+        try:
+            await runner.build_artifact(target.name, target, make_argv)
+        except RuntimeError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=500)
+        return FileResponse(target, media_type=media_type, headers={"Cache-Control": "private, max-age=3600"})
 
     async def list_presets(_request: Request) -> JSONResponse:
         return JSONResponse({"presets": list(EXPORT_PRESETS)})
@@ -641,6 +683,7 @@ def create_app(initial_video: Path | None = None) -> Starlette:
         Route("/api/videos/{video_id}/frame", get_frame, methods=["GET"]),
         Route("/api/videos/{video_id}/snapshot", save_snapshot, methods=["POST"]),
         Route("/api/videos/{video_id}/cropdetect", detect_crop, methods=["POST"]),
+        Route("/api/videos/{video_id}/timeline/{kind}", timeline_image, methods=["GET"]),
         Route("/api/videos/{video_id}/proxy", trigger_proxy, methods=["POST"]),
         Route("/api/videos/{video_id}/proxy", proxy_endpoint, methods=["GET"]),
         Route("/api/export/command", preview_command, methods=["POST"]),

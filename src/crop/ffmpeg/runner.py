@@ -8,7 +8,7 @@ import shutil
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, AsyncIterator, Literal
+from typing import Any, AsyncIterator, Callable, Literal
 
 from crop.ffmpeg.command import format_commands
 
@@ -108,6 +108,7 @@ class FFmpegRunner:
         self.proxy_paths: dict[str, Path] = {}
         self.proxy_tasks: dict[str, asyncio.Task[Path]] = {}
         self.proxy_errors: dict[str, str] = {}
+        self.artifact_tasks: dict[str, asyncio.Task[Path]] = {}
 
     async def run_command(self, argv: list[str]) -> tuple[int, bytes, bytes]:
         """Run one short ffmpeg command to completion; return (exit code, stdout, stderr)."""
@@ -119,6 +120,32 @@ class FFmpegRunner:
         )
         stdout_bytes, stderr_bytes = await proc.communicate()
         return proc.returncode if proc.returncode is not None else -1, stdout_bytes, stderr_bytes
+
+    async def build_artifact(self, key: str, target: Path, make_argv: Callable[[Path], list[str]]) -> Path:
+        """Generate a cached file once; concurrent callers share one ffmpeg run.
+
+        `make_argv` receives a temporary output path (same extension as `target`) and the
+        finished file is promoted with an atomic rename.
+        """
+        if target.is_file():
+            return target
+        task = self.artifact_tasks.get(key)
+        if task is None or task.done():
+            task = asyncio.create_task(self._build_artifact(target, make_argv))
+            self.artifact_tasks[key] = task
+        # Shield so one client disconnecting does not cancel the run other callers wait on.
+        return await asyncio.shield(task)
+
+    async def _build_artifact(self, target: Path, make_argv: Callable[[Path], list[str]]) -> Path:
+        temp = target.with_name(f"{target.stem}.tmp{target.suffix}")
+        code, _out, err = await self.run_command(make_argv(temp))
+        if code != 0 or not temp.is_file():
+            with contextlib.suppress(OSError):
+                temp.unlink()
+            lines = err.decode(errors="replace").strip().splitlines()
+            raise RuntimeError(lines[-1] if lines else "ffmpeg failed")
+        temp.replace(target)
+        return target
 
     async def extract_frame(
         self,
@@ -408,7 +435,7 @@ class FFmpegRunner:
 
     async def shutdown(self) -> None:
         """Cancel all running background proxy and export tasks on server shutdown."""
-        for task in self.proxy_tasks.values():
+        for task in [*self.proxy_tasks.values(), *self.artifact_tasks.values()]:
             if not task.done():
                 task.cancel()
         for job_id, job in list(self.jobs.items()):
