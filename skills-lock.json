@@ -1,0 +1,54 @@
+{
+  "skills": {
+    "ffmpeg": {
+      "commit": "3b57c53d732c6dcf8a057e860c8ed134098aff06",
+      "computedHash": "8eb6151a44cc631404ab9c718bbc8552f6422b3ea44292cf47fc5d04c770014f",
+      "skillPath": ".claude/skills/ffmpeg/SKILL.md",
+      "source": "digitalsamba/agent-video-toolkit",
+      "sourceType": "github"
+    },
+    "ffmpeg-skill": {
+      "commit": "041d3f3a8ef97c76a248ea68db72eff2271f3cf9",
+      "computedHash": "e0e43d4397e558d13d85c23ad2e113d6e93c2fbe2e551d700ac1e459de19f45a",
+      "skillPath": "SKILL.md",
+      "source": "kajisho5/ffmpeg-skill",
+      "sourceType": "github"
+    },
+    "frontend-design": {
+      "commit": "c82f95bc9d46711013adb11f692bcd915f559ce0",
+      "computedHash": "83485963700bcf11d5bf78118facb301676b69d918fee2e45a95e7f1a2840f6c",
+      "skillPath": "skills/frontend-design/SKILL.md",
+      "source": "anthropics/skills",
+      "sourceType": "github"
+    },
+    "python-pro": {
+      "commit": "06f89ecb6b66044e720cc2d8c082546ee1c1e038",
+      "computedHash": "0d790fa2c59772f1684749bda0c094c57032ad84edbcc854704ad17a1fb3f9bc",
+      "skillPath": "plugin/skills/python-pro/SKILL.md",
+      "source": "Jeffallan/claude-skills",
+      "sourceType": "github"
+    },
+    "python-testing-patterns": {
+      "commit": "ec7a90c03fcb6a453bf79e14de611b23d04c1c53",
+      "computedHash": "8113c05a831d4872c9294b0df26a335c09af423ee2e23d8b9b6817b300d96796",
+      "skillPath": "plugins/python-development/skills/python-testing-patterns/SKILL.md",
+      "source": "wshobson/agents",
+      "sourceType": "github"
+    },
+    "web-design-guidelines": {
+      "commit": "18e8440f8e9eebe072fe1617bf19af957e942a97",
+      "computedHash": "5994e4cfd86144903d2ba750f862b9e36af15e3297aac983679e347b99f6cb71",
+      "skillPath": "skills/web-design-guidelines/SKILL.md",
+      "source": "vercel-labs/agent-skills",
+      "sourceType": "github"
+    },
+    "webapp-testing": {
+      "commit": "c82f95bc9d46711013adb11f692bcd915f559ce0",
+      "computedHash": "48cd9a742a59250edec6db89cf081ef5465f365e2133f6d6c5e29c380b754b7d",
+      "skillPath": "skills/webapp-testing/SKILL.md",
+      "source": "anthropics/skills",
+      "sourceType": "github"
+    }
+  },
+  "version": 2
+}

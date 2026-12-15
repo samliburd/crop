@@ -1,0 +1,862 @@
+:root {
+  color-scheme: dark;
+
+  /* Material Design 3 Dark Theme Tokens — Electric Lavender (rgb(159, 134, 255)) */
+  --md-sys-color-primary: rgb(159, 134, 255);
+  --md-sys-color-on-primary: #21005d;
+  --md-sys-color-primary-container: #3e2b7a;
+  --md-sys-color-on-primary-container: #e8ddff;
+  --md-sys-color-secondary: #cbc2dc;
+  --md-sys-color-on-secondary: #332d41;
+  --md-sys-color-secondary-container: #494458;
+  --md-sys-color-on-secondary-container: #e8def8;
+  --md-sys-color-tertiary: #9dd6bd;
+  --md-sys-color-on-tertiary: #063827;
+  --md-sys-color-tertiary-container: #1f4f3c;
+  --md-sys-color-on-tertiary-container: #b8f2d8;
+  --md-sys-color-error: #ffb4ab;
+  --md-sys-color-on-error: #690005;
+  --md-sys-color-error-container: #93000a;
+  --md-sys-color-on-error-container: #ffdad6;
+
+  --md-sys-color-surface: #121216;
+  --md-sys-color-surface-dim: #121216;
+  --md-sys-color-surface-bright: #38383d;
+  --md-sys-color-surface-container-lowest: #0d0d10;
+  --md-sys-color-surface-container-low: #1b1b20;
+  --md-sys-color-surface-container: #1f1f25;
+  --md-sys-color-surface-container-high: #292930;
+  --md-sys-color-surface-container-highest: #34343c;
+  --md-sys-color-on-surface: #e4e1e9;
+  --md-sys-color-on-surface-variant: #c7c4d0;
+  --md-sys-color-outline: #918f9a;
+  --md-sys-color-outline-variant: #46454f;
+
+  /* M3 Typography & Icon Tokens */
+  --md-ref-typeface-brand: 'Roboto', -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+  --md-ref-typeface-plain: 'Roboto', -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+  --md-icon-font: 'Material Symbols Outlined';
+
+  /* M3 type scale values the CSS reads directly. @material/web's typescale classes embed
+     these as var() fallbacks only, so the custom properties are undefined unless set here. */
+  --md-sys-typescale-body-large-size: 1rem;
+  --md-sys-typescale-body-large-line-height: 1.5rem;
+  --md-sys-typescale-body-large-weight: 400;
+  --md-sys-typescale-body-large-tracking: 0.03125rem;
+  --md-sys-typescale-body-medium-size: 0.875rem;
+  --md-sys-typescale-body-medium-line-height: 1.25rem;
+  --md-sys-typescale-body-medium-weight: 400;
+  --md-sys-typescale-body-medium-tracking: 0.015625rem;
+  --md-sys-typescale-body-small-size: 0.75rem;
+  --md-sys-typescale-body-small-line-height: 1rem;
+  --md-sys-typescale-body-small-weight: 400;
+  --md-sys-typescale-body-small-tracking: 0.025rem;
+  --md-sys-typescale-label-large-size: 0.875rem;
+  --md-sys-typescale-label-large-line-height: 1.25rem;
+  --md-sys-typescale-label-large-weight: 500;
+  --md-sys-typescale-label-large-tracking: 0.00625rem;
+  --md-sys-typescale-label-medium-size: 0.75rem;
+  --md-sys-typescale-label-medium-line-height: 1rem;
+  --md-sys-typescale-label-medium-weight: 500;
+  --md-sys-typescale-label-medium-tracking: 0.03125rem;
+
+  /* M3 Shape Scale (defaults from the spec — components inherit these) */
+  --md-sys-shape-corner-extra-small: 4px;
+  --md-sys-shape-corner-small: 8px;
+  --md-sys-shape-corner-medium: 12px;
+  --md-sys-shape-corner-large: 16px;
+  --md-sys-shape-corner-extra-large: 28px;
+  --md-sys-shape-corner-full: 9999px;
+
+  /* Spacing: 4dp base, 8dp rhythm */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 24px;
+
+  /* Component tokens: intentionally left at M3 defaults (40dp buttons, 56dp
+     text fields / selects, 32dp chips, 4dp outlined-field corners, 24dp icons).
+     Only the filter-chip selected colours are pinned to the primary-container role. */
+  --md-filter-chip-selected-container-color: var(--md-sys-color-secondary-container);
+  --md-filter-chip-selected-label-text-color: var(--md-sys-color-on-secondary-container);
+  --md-divider-color: var(--md-sys-color-outline-variant);
+
+  --font-mono: ui-monospace, "SF Mono", Menlo, Monaco, Consolas, monospace;
+
+  scrollbar-color: var(--md-sys-color-outline) var(--md-sys-color-surface-container-low);
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+html,
+body {
+  height: 100%;
+  margin: 0;
+  background: var(--md-sys-color-surface);
+  color: var(--md-sys-color-on-surface);
+  font-family: var(--md-ref-typeface-plain);
+}
+
+@media (pointer: fine) {
+  html {
+    overscroll-behavior: none;
+  }
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+button {
+  touch-action: manipulation;
+}
+
+/* Monospace data type. Sizes come from the M3 typescale tokens, not px literals. */
+.tabular,
+.mono {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+:focus-visible {
+  outline: 2px solid var(--md-sys-color-primary);
+  outline-offset: 2px;
+}
+
+/* App Shell */
+.app-shell {
+  display: grid;
+  grid-template-rows: auto 1fr;
+  height: 100dvh;
+  overflow: hidden;
+}
+
+/* Top App Bar: M3 small top app bar is 64dp; the 56dp path field sits in it with 4dp above and below. */
+.topbar {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2) var(--space-4);
+  min-height: 64px;
+  padding: var(--space-1) var(--space-4);
+  background: var(--md-sys-color-surface-container);
+  border-bottom: 1px solid var(--md-sys-color-outline-variant);
+  flex-wrap: wrap;
+}
+
+.brand {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+.brand-mark {
+  width: 16px;
+  height: 16px;
+  border: 2px solid var(--md-sys-color-primary);
+  border-radius: var(--md-sys-shape-corner-extra-small);
+}
+
+.brand-title {
+  margin: 0;
+  color: var(--md-sys-color-on-surface);
+}
+
+.open-controls {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex: 1 1 560px;
+  min-width: 0;
+}
+
+.path-form {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  flex: 1 1 280px;
+  min-width: 0;
+}
+
+.path-input {
+  width: 100%;
+  min-width: 0;
+}
+
+.topbar-info {
+  margin-left: auto;
+  flex: 0 0 auto;
+}
+
+/* The one density exception: the path field matches the 40dp buttons beside it
+   (8dp top/bottom + 24dp line = 40dp) so the app bar reads as one row of controls. */
+.path-input {
+  --md-outlined-text-field-top-space: var(--space-2);
+  --md-outlined-text-field-bottom-space: var(--space-2);
+}
+
+/* Video info dialog */
+.info-list {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: var(--space-2) var(--space-5);
+  margin: 0;
+  font-size: var(--md-sys-typescale-body-medium-size);
+  line-height: var(--md-sys-typescale-body-medium-line-height);
+  letter-spacing: var(--md-sys-typescale-body-medium-tracking);
+}
+
+.info-list dt {
+  color: var(--md-sys-color-on-surface-variant);
+}
+
+.info-list dd {
+  margin: 0;
+  color: var(--md-sys-color-on-surface);
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Main Workspace */
+.workspace {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 360px;
+  min-height: 0;
+}
+
+.viewport-column {
+  display: grid;
+  grid-template-rows: minmax(0, 1fr) auto;
+  min-width: 0;
+  min-height: 0;
+  background: var(--md-sys-color-surface-container-lowest);
+}
+
+.stage-viewport {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--space-5);
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.empty-state {
+  max-width: 440px;
+  text-align: center;
+  padding: var(--space-5);
+  border: 1px dashed var(--md-sys-color-outline-variant);
+  border-radius: var(--md-sys-shape-corner-large);
+  background: var(--md-sys-color-surface-container);
+}
+
+.empty-heading {
+  margin: 0 0 var(--space-2);
+  color: var(--md-sys-color-on-surface);
+}
+
+.empty-copy {
+  margin: 0 0 var(--space-5);
+  color: var(--md-sys-color-on-surface-variant);
+}
+
+.empty-copy code {
+  font-family: var(--font-mono);
+  font-size: 0.9em;
+  background: var(--md-sys-color-surface-container-high);
+  padding: 2px var(--space-1);
+  border-radius: var(--md-sys-shape-corner-extra-small);
+  color: var(--md-sys-color-on-surface);
+}
+
+/* Stage Frame & SVG Crop Overlay */
+.stage-frame {
+  position: relative;
+  background: #000;
+  border: 1px solid var(--md-sys-color-outline-variant);
+  border-radius: var(--md-sys-shape-corner-extra-small);
+  overflow: hidden;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.stage-media {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: fill;
+  pointer-events: none;
+}
+
+.crop-svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  touch-action: none;
+  cursor: crosshair;
+}
+
+.crop-box {
+  fill: transparent;
+  stroke: var(--md-sys-color-primary);
+  stroke-width: 2;
+  vector-effect: non-scaling-stroke;
+  cursor: move;
+}
+
+.crop-box:focus-visible {
+  outline: none;
+  stroke: var(--md-sys-color-on-surface);
+}
+
+.thirds-grid line {
+  stroke: rgba(227, 226, 230, 0.34);
+  stroke-width: 1;
+  vector-effect: non-scaling-stroke;
+  pointer-events: none;
+}
+
+.handle {
+  fill: var(--md-sys-color-primary);
+  stroke: var(--md-sys-color-surface-container-lowest);
+  stroke-width: 1.5;
+  vector-effect: non-scaling-stroke;
+  touch-action: none;
+}
+
+.handle-nw,
+.handle-se {
+  cursor: nwse-resize;
+}
+.handle-ne,
+.handle-sw {
+  cursor: nesw-resize;
+}
+.handle-n,
+.handle-s {
+  cursor: ns-resize;
+}
+.handle-e,
+.handle-w {
+  cursor: ew-resize;
+}
+
+.crop-pill {
+  position: absolute;
+  top: var(--space-3);
+  left: var(--space-3);
+  padding: var(--space-1) var(--space-2);
+  border-radius: var(--md-sys-shape-corner-small);
+  background: rgba(18, 19, 22, 0.88);
+  border: 1px solid var(--md-sys-color-outline-variant);
+  color: var(--md-sys-color-on-surface);
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: var(--md-sys-typescale-label-medium-size);
+  line-height: var(--md-sys-typescale-label-medium-line-height);
+  pointer-events: none;
+}
+
+.proxy-banner {
+  position: absolute;
+  bottom: var(--space-3);
+  left: var(--space-3);
+  padding: var(--space-1) var(--space-2);
+  border-radius: var(--md-sys-shape-corner-small);
+  background: rgba(18, 19, 22, 0.9);
+  border: 1px solid var(--md-sys-color-primary);
+  color: var(--md-sys-color-primary);
+  pointer-events: none;
+}
+
+/* Transport & Unified NLE Trim Timeline */
+.transport-bar {
+  padding: var(--space-3) var(--space-4) var(--space-4);
+  background: var(--md-sys-color-surface-container);
+  border-top: 1px solid var(--md-sys-color-outline-variant);
+  display: grid;
+  gap: var(--space-3);
+}
+
+.transport-controls {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
+.time-readout {
+  margin-left: var(--space-2);
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: var(--md-sys-typescale-body-medium-size);
+  line-height: var(--md-sys-typescale-body-medium-line-height);
+  color: var(--md-sys-color-on-surface);
+}
+
+.time-sep {
+  color: var(--md-sys-color-on-surface-variant);
+  margin: 0 2px;
+}
+
+.trim-len-pill {
+  margin-left: var(--space-2);
+  padding: var(--space-1) var(--space-2);
+  border-radius: var(--md-sys-shape-corner-small);
+  background: var(--md-sys-color-surface-container-high);
+  color: var(--md-sys-color-on-surface-variant);
+  font-family: var(--md-ref-typeface-plain);
+  font-size: var(--md-sys-typescale-label-medium-size);
+  line-height: var(--md-sys-typescale-label-medium-line-height);
+  font-weight: var(--md-sys-typescale-label-medium-weight);
+}
+
+.trim-len-pill strong {
+  color: var(--md-sys-color-primary);
+  font-family: var(--font-mono);
+  font-weight: 500;
+}
+
+.trim-buttons {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.toggle-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  color: var(--md-sys-color-on-surface);
+  font-size: var(--md-sys-typescale-label-large-size);
+  line-height: var(--md-sys-typescale-label-large-line-height);
+  font-weight: var(--md-sys-typescale-label-large-weight);
+  letter-spacing: var(--md-sys-typescale-label-large-tracking);
+  cursor: pointer;
+}
+
+.timeline-track {
+  position: relative;
+  height: 40px;
+  margin: 0 var(--space-3);
+  border-radius: var(--md-sys-shape-corner-small);
+  background: var(--md-sys-color-surface-container-lowest);
+  border: 1px solid var(--md-sys-color-outline-variant);
+  cursor: pointer;
+  touch-action: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.timeline-track.is-disabled {
+  opacity: 0.45;
+  pointer-events: none;
+}
+
+.timeline-rail {
+  position: absolute;
+  inset: 0;
+  background-image: repeating-linear-gradient(
+    to right,
+    rgba(227, 226, 230, 0.06) 0 1px,
+    transparent 1px 24px
+  );
+  border-radius: var(--md-sys-shape-corner-small);
+  pointer-events: none;
+}
+
+.trim-dim {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  background: rgba(13, 14, 16, 0.72);
+  pointer-events: none;
+}
+
+.trim-dim-left {
+  left: 0;
+  width: 0%;
+  border-radius: 7px 0 0 7px;
+}
+
+.trim-dim-right {
+  right: 0;
+  width: 0%;
+  border-radius: 0 7px 7px 0;
+}
+
+.trim-active-span {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0%;
+  width: 100%;
+  background: rgba(159, 134, 255, 0.16);
+  border-top: 2px solid var(--md-sys-color-primary);
+  border-bottom: 2px solid var(--md-sys-color-primary);
+  pointer-events: none;
+}
+
+.hover-guide {
+  position: absolute;
+  top: 2px;
+  bottom: 2px;
+  width: 1px;
+  background: rgba(227, 226, 230, 0.35);
+  pointer-events: none;
+}
+
+.playhead-marker {
+  position: absolute;
+  top: -3px;
+  bottom: -1px;
+  width: 2px;
+  left: 0%;
+  transform: translateX(-1px);
+  background: var(--md-sys-color-on-surface);
+  pointer-events: none;
+  z-index: 3;
+}
+
+.playhead-cap {
+  position: absolute;
+  top: -2px;
+  left: 50%;
+  width: 10px;
+  height: 7px;
+  transform: translateX(-50%);
+  background: var(--md-sys-color-on-surface);
+  clip-path: polygon(0 0, 100% 0, 50% 100%);
+}
+
+.trim-handle {
+  position: absolute;
+  top: -1px;
+  bottom: -1px;
+  width: 14px;
+  padding: 0;
+  border: 1px solid var(--md-sys-color-on-primary);
+  background: var(--md-sys-color-primary);
+  cursor: ew-resize;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  touch-action: none;
+}
+
+.trim-handle-in {
+  transform: translateX(-100%);
+  border-radius: var(--md-sys-shape-corner-extra-small) 0 0 var(--md-sys-shape-corner-extra-small);
+}
+
+.trim-handle-out {
+  transform: translateX(0%);
+  border-radius: 0 var(--md-sys-shape-corner-extra-small) var(--md-sys-shape-corner-extra-small) 0;
+}
+
+.trim-handle:hover,
+.trim-handle.is-dragging {
+  background: var(--md-sys-color-on-primary-container);
+}
+
+.trim-handle-grip {
+  width: 2px;
+  height: 14px;
+  border-radius: var(--md-sys-shape-corner-full);
+  background: var(--md-sys-color-on-primary);
+  opacity: 0.75;
+}
+
+/* Inspector Sidebar with Collapsible <details> Sections */
+.inspector {
+  background: var(--md-sys-color-surface-container);
+  border-left: 1px solid var(--md-sys-color-outline-variant);
+  overflow-y: auto;
+  padding: var(--space-2) var(--space-4) var(--space-4);
+  display: grid;
+  gap: var(--space-2);
+  align-content: start;
+}
+
+.panel-section {
+  padding-bottom: var(--space-2);
+}
+
+.section-header {
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  min-height: 48px;
+  cursor: pointer;
+  border-radius: var(--md-sys-shape-corner-medium);
+  padding: 0 var(--space-1);
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.section-header::-webkit-details-marker {
+  display: none;
+}
+
+.section-header:hover {
+  background: var(--md-sys-color-surface-container);
+}
+
+.section-title-group {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.chevron {
+  color: var(--md-sys-color-on-surface-variant);
+  flex-shrink: 0;
+}
+
+details[open] > .section-header .chevron-closed,
+details:not([open]) > .section-header .chevron-open {
+  display: none;
+}
+
+.section-header h2 {
+  margin: 0;
+  color: var(--md-sys-color-on-surface);
+}
+
+.section-body {
+  display: grid;
+  gap: var(--space-4);
+  padding: var(--space-2) var(--space-1) 0;
+}
+
+.preset-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.coord-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: var(--space-4) var(--space-3);
+}
+
+.coord-grid md-outlined-text-field {
+  width: 100%;
+  min-width: 0;
+}
+
+.field {
+  display: grid;
+  gap: var(--space-1);
+}
+
+.field-label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  color: var(--md-sys-color-on-surface-variant);
+  font-size: var(--md-sys-typescale-body-medium-size);
+  line-height: var(--md-sys-typescale-body-medium-line-height);
+  letter-spacing: var(--md-sys-typescale-body-medium-tracking);
+}
+
+.form-stack {
+  display: grid;
+  gap: var(--space-4);
+}
+
+.form-stack md-outlined-select,
+.form-stack md-outlined-text-field,
+.form-stack md-slider {
+  width: 100%;
+}
+
+.output-textarea {
+  --md-outlined-text-field-input-text-font: var(--font-mono);
+  --md-outlined-text-field-input-text-size: var(--md-sys-typescale-body-small-size);
+  --md-outlined-text-field-input-text-line-height: var(--md-sys-typescale-body-small-line-height);
+}
+
+.checkbox-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  color: var(--md-sys-color-on-surface);
+  font-size: var(--md-sys-typescale-body-large-size);
+  line-height: var(--md-sys-typescale-body-large-line-height);
+  letter-spacing: var(--md-sys-typescale-body-large-tracking);
+  cursor: pointer;
+}
+
+/* Copy Command + Export Footer */
+.copy {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.copy-tip {
+  color: var(--md-sys-color-tertiary);
+  opacity: 0;
+  transition: opacity 0.15s ease;
+}
+
+[data-copied] + .copy-tip,
+[data-failed] + .copy-tip {
+  opacity: 1;
+}
+
+[data-failed] + .copy-tip {
+  color: var(--md-sys-color-error);
+}
+
+.command-box {
+  margin: 0;
+  padding: var(--space-3);
+  border-radius: var(--md-sys-shape-corner-medium);
+  background: var(--md-sys-color-surface-container-lowest);
+  font-family: var(--font-mono);
+  font-size: var(--md-sys-typescale-body-small-size);
+  line-height: var(--md-sys-typescale-body-small-line-height);
+  color: var(--md-sys-color-on-surface-variant);
+  overflow-x: auto;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+.export-footer {
+  display: grid;
+  gap: var(--space-3);
+  padding-top: var(--space-2);
+}
+
+.export-actions {
+  display: flex;
+  gap: var(--space-2);
+  align-items: center;
+}
+
+.btn-full {
+  flex: 1 1 auto;
+  width: 100%;
+}
+
+.progress-wrap {
+  display: grid;
+  gap: var(--space-2);
+}
+
+.progress-meta {
+  display: flex;
+  justify-content: space-between;
+  color: var(--md-sys-color-on-surface-variant);
+  font-size: var(--md-sys-typescale-body-medium-size);
+  line-height: var(--md-sys-typescale-body-medium-line-height);
+}
+
+.export-result {
+  font-size: var(--md-sys-typescale-body-medium-size);
+  line-height: var(--md-sys-typescale-body-medium-line-height);
+  color: var(--md-sys-color-on-surface-variant);
+  word-break: break-word;
+}
+
+.export-result.is-error {
+  color: var(--md-sys-color-error);
+}
+
+.export-result.is-success {
+  color: var(--md-sys-color-tertiary);
+}
+
+/* Drag and Drop Overlay */
+.drop-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(18, 19, 22, 0.84);
+  backdrop-filter: blur(4px);
+}
+
+.drop-overlay-card {
+  padding: var(--space-5) calc(var(--space-5) + var(--space-3));
+  border: 2px dashed var(--md-sys-color-primary);
+  border-radius: var(--md-sys-shape-corner-extra-large);
+  background: var(--md-sys-color-surface-container);
+  text-align: center;
+}
+
+.drop-title {
+  margin: 0 0 var(--space-1);
+}
+
+.drop-sub {
+  margin: 0;
+  color: var(--md-sys-color-on-surface-variant);
+}
+
+@media (max-width: 960px) {
+  .app-shell {
+    height: auto;
+    min-height: 100dvh;
+    overflow: auto;
+  }
+
+  .workspace {
+    grid-template-columns: 1fr;
+  }
+
+  /* Flatten the open controls into the bar so brand, buttons and badge share row one
+     and the path field gets a full-width second row. */
+  .open-controls {
+    display: contents;
+  }
+
+  .topbar-info {
+    order: 1;
+  }
+
+  .path-form {
+    flex: 1 1 100%;
+    order: 2;
+  }
+
+  .inspector {
+    border-left: 0;
+    border-top: 1px solid var(--md-sys-color-outline-variant);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .copy-tip {
+    transition: none;
+  }
+}

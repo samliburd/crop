@@ -1,0 +1,513 @@
+"""Starlette ASGI backend for video streaming, frame/proxy fallback, and ffmpeg exports."""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import json
+import mimetypes
+import re
+import sys
+import uuid
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Any, AsyncIterator
+
+from starlette.applications import Starlette
+from starlette.datastructures import UploadFile
+from starlette.requests import Request
+from starlette.responses import FileResponse, JSONResponse, Response, StreamingResponse
+from starlette.routing import Mount, Route
+from starlette.staticfiles import StaticFiles
+
+from crop.ffmpeg.command import (
+    CropSpec,
+    ExportOptions,
+    TrimSpec,
+    build_export_command,
+    format_command,
+    normalize_crop,
+)
+from crop.ffmpeg.probe import ProbeError, async_probe_video
+from crop.ffmpeg.runner import FFmpegRunner, detect_available_encoders
+from crop.registry import VideoEntry, VideoRegistry, sanitize_filename
+
+STATIC_DIR = Path(__file__).resolve().parent / "static"
+CHUNK_SIZE = 64 * 1024
+UPLOAD_CHUNK_SIZE = 1024 * 1024
+
+_MEDIA_TYPE_OVERRIDES = {
+    ".mp4": "video/mp4",
+    ".m4v": "video/mp4",
+    ".mov": "video/quicktime",
+    ".webm": "video/webm",
+    ".mkv": "video/x-matroska",
+    ".avi": "video/x-msvideo",
+}
+
+_RANGE_RE = re.compile(r"^bytes=(\d*)-(\d*)$")
+
+
+def _guess_media_type(path: Path) -> str:
+    ext = path.suffix.lower()
+    if ext in _MEDIA_TYPE_OVERRIDES:
+        return _MEDIA_TYPE_OVERRIDES[ext]
+    guessed, _ = mimetypes.guess_type(str(path))
+    return guessed or "application/octet-stream"
+
+
+def _parse_range_header(range_header: str, file_size: int) -> tuple[int, int] | None:
+    """Parse an HTTP `Range: bytes=...` header into an inclusive `(start, end)` pair."""
+    match = _RANGE_RE.match(range_header.strip())
+    if not match or file_size <= 0:
+        return None
+    start_str, end_str = match.groups()
+    if not start_str and not end_str:
+        return None
+
+    if not start_str:
+        suffix_len = int(end_str)
+        if suffix_len <= 0:
+            return None
+        start = max(0, file_size - suffix_len)
+        end = file_size - 1
+        return start, end
+
+    start = int(start_str)
+    end = int(end_str) if end_str else file_size - 1
+    if start >= file_size:
+        return None
+    end = min(end, file_size - 1)
+    if end < start:
+        return None
+    return start, end
+
+
+async def _iter_file_range(
+    path: Path,
+    start: int,
+    end: int,
+    request: Request | None = None,
+) -> AsyncIterator[bytes]:
+    """Yield an inclusive byte range in `CHUNK_SIZE` blocks.
+
+    Browsers abort range requests constantly (seeking, looping the trim region), and
+    Starlette's `StreamingResponse` does not stop a generator when the client goes away,
+    so without the `is_disconnected()` check the rest of a large file is written into a
+    dead socket and asyncio logs `socket.send() raised exception.` for every write.
+    Reads run in a worker thread so a large file never blocks the event loop.
+    """
+    remaining = end - start + 1
+    with path.open("rb") as handle:
+        handle.seek(start)
+        while remaining > 0:
+            if request is not None and await request.is_disconnected():
+                return
+            chunk = await asyncio.to_thread(handle.read, min(CHUNK_SIZE, remaining))
+            if not chunk:
+                break
+            remaining -= len(chunk)
+            yield chunk
+
+
+def _range_file_response(request: Request, file_path: Path) -> Response:
+    if not file_path.is_file():
+        return JSONResponse({"error": "Media file not found"}, status_code=404)
+
+    file_size = file_path.stat().st_size
+    media_type = _guess_media_type(file_path)
+    range_header = request.headers.get("range")
+
+    if not range_header:
+        return StreamingResponse(
+            _iter_file_range(file_path, 0, max(0, file_size - 1), request) if file_size > 0 else iter(()),
+            status_code=200,
+            media_type=media_type,
+            headers={
+                "Accept-Ranges": "bytes",
+                "Content-Length": str(file_size),
+            },
+        )
+
+    parsed = _parse_range_header(range_header, file_size)
+    if parsed is None:
+        return Response(
+            status_code=416,
+            headers={"Content-Range": f"bytes */{file_size}"},
+        )
+
+    start, end = parsed
+    content_length = end - start + 1
+    return StreamingResponse(
+        _iter_file_range(file_path, start, end, request),
+        status_code=206,
+        media_type=media_type,
+        headers={
+            "Accept-Ranges": "bytes",
+            "Content-Range": f"bytes {start}-{end}/{file_size}",
+            "Content-Length": str(content_length),
+        },
+    )
+
+
+def _parse_export_payload(
+    payload: dict[str, Any],
+    entry: VideoEntry,
+) -> tuple[CropSpec, TrimSpec | None, ExportOptions, Path]:
+    meta = entry.metadata
+    crop_raw = payload.get("crop") or {}
+    crop = CropSpec(
+        x=int(crop_raw.get("x", 0)),
+        y=int(crop_raw.get("y", 0)),
+        w=int(crop_raw.get("w", meta.display_width)),
+        h=int(crop_raw.get("h", meta.display_height)),
+    )
+
+    trim_raw = payload.get("trim")
+    trim: TrimSpec | None = None
+    if isinstance(trim_raw, dict) and trim_raw.get("start") is not None and trim_raw.get("end") is not None:
+        trim = TrimSpec(start=float(trim_raw["start"]), end=float(trim_raw["end"]))
+
+    options = ExportOptions(
+        encoder=payload.get("encoder", "libx264"),
+        crf=int(payload.get("crf", 18)),
+        preset=str(payload.get("preset", "medium")),
+        audio_mode=payload.get("audio_mode", "copy"),
+        even_snap=bool(payload.get("even_snap", True)),
+        overwrite=bool(payload.get("overwrite", False)),
+    )
+
+    raw_output = str(payload.get("output_path") or "").strip()
+    output_path = Path(raw_output).expanduser() if raw_output else entry.default_output_path
+    if not output_path.is_absolute():
+        output_path = entry.default_output_path.parent / output_path
+    output_path = output_path.resolve()
+
+    if output_path == meta.path.resolve():
+        raise ValueError("Output path cannot overwrite the original source video.")
+
+    return crop, trim, options, output_path
+
+
+def create_app(initial_video: Path | None = None) -> Starlette:
+    """Create the Starlette ASGI application for the video cropper."""
+    registry = VideoRegistry()
+    runner = FFmpegRunner(registry.cache_dir)
+
+    @asynccontextmanager
+    async def lifespan(_app: Starlette) -> AsyncIterator[None]:
+        if initial_video is not None:
+            resolved = initial_video.expanduser().resolve()
+            metadata = await async_probe_video(resolved)
+            registry.register_local(metadata)
+        try:
+            yield
+        finally:
+            await runner.shutdown()
+            registry.cleanup()
+
+    async def index(_request: Request) -> Response:
+        return FileResponse(
+            STATIC_DIR / "index.html",
+            headers={"Cache-Control": "no-store"},
+        )
+
+    async def health(_request: Request) -> JSONResponse:
+        return JSONResponse(
+            {
+                "status": "ok",
+                "platform": sys.platform,
+                "encoders": detect_available_encoders(),
+            }
+        )
+
+    async def get_current_video(_request: Request) -> JSONResponse:
+        entry = registry.current()
+        return JSONResponse({"video": entry.to_dict() if entry else None})
+
+    async def open_path(request: Request) -> JSONResponse:
+        try:
+            body = await request.json()
+        except json.JSONDecodeError:
+            return JSONResponse({"error": "Invalid JSON body"}, status_code=400)
+
+        raw_path = str(body.get("path") or "").strip()
+        if not raw_path:
+            return JSONResponse({"error": "Missing video path"}, status_code=400)
+
+        resolved = Path(raw_path).expanduser().resolve()
+        try:
+            metadata = await async_probe_video(resolved)
+        except ProbeError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
+
+        entry = registry.register_local(metadata)
+        return JSONResponse({"video": entry.to_dict()})
+
+    async def pick_local_file(_request: Request) -> JSONResponse:
+        if sys.platform != "darwin":
+            return JSONResponse(
+                {"error": "Native picker is only available on macOS. Drag & drop or enter a path instead."},
+                status_code=501,
+            )
+
+        script = (
+            'POSIX path of (choose file with prompt "Select a video to crop" '
+            'of type {"public.movie", "public.video"})'
+        )
+        proc = await asyncio.create_subprocess_exec(
+            "osascript",
+            "-e",
+            script,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        stdout_bytes, stderr_bytes = await proc.communicate()
+        if proc.returncode != 0:
+            err_msg = stderr_bytes.decode(errors="replace").strip()
+            if "User canceled" in err_msg or "(-128)" in err_msg:
+                return JSONResponse({"cancelled": True})
+            return JSONResponse({"error": err_msg or "File picker failed"}, status_code=500)
+
+        chosen = Path(stdout_bytes.decode("utf-8").strip()).resolve()
+        try:
+            metadata = await async_probe_video(chosen)
+        except ProbeError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
+
+        entry = registry.register_local(metadata)
+        return JSONResponse({"video": entry.to_dict()})
+
+    async def upload_video(request: Request) -> JSONResponse:
+        form = await request.form()
+        upload = form.get("file")
+        if not isinstance(upload, UploadFile):
+            return JSONResponse({"error": "Expected multipart 'file' upload"}, status_code=400)
+
+        safe_name = sanitize_filename(upload.filename or "video.mp4")
+        dest_path = registry.upload_dir / f"{uuid.uuid4().hex[:8]}_{safe_name}"
+
+        try:
+            with dest_path.open("wb") as out_file:
+                while True:
+                    chunk = await upload.read(UPLOAD_CHUNK_SIZE)
+                    if not chunk:
+                        break
+                    out_file.write(chunk)
+        finally:
+            await upload.close()
+
+        try:
+            metadata = await async_probe_video(dest_path)
+        except ProbeError as exc:
+            with contextlib.suppress(OSError):
+                dest_path.unlink()
+            return JSONResponse({"error": str(exc)}, status_code=400)
+
+        entry = registry.register_upload(upload.filename or safe_name, metadata)
+        return JSONResponse({"video": entry.to_dict()})
+
+    async def stream_video(request: Request) -> Response:
+        entry = registry.get(request.path_params["video_id"])
+        if entry is None:
+            return JSONResponse({"error": "Video not found"}, status_code=404)
+        return _range_file_response(request, entry.metadata.path)
+
+    async def get_frame(request: Request) -> Response:
+        entry = registry.get(request.path_params["video_id"])
+        if entry is None:
+            return JSONResponse({"error": "Video not found"}, status_code=404)
+
+        try:
+            ts = float(request.query_params.get("t", "0"))
+        except ValueError:
+            ts = 0.0
+        try:
+            max_width = max(160, min(1920, int(request.query_params.get("w", "1280"))))
+        except ValueError:
+            max_width = 1280
+
+        try:
+            jpeg_bytes = await runner.extract_frame(entry.metadata.path, ts, max_width=max_width)
+        except RuntimeError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=500)
+
+        return Response(
+            content=jpeg_bytes,
+            media_type="image/jpeg",
+            headers={"Cache-Control": "no-store"},
+        )
+
+    async def trigger_proxy(request: Request) -> JSONResponse:
+        entry = registry.get(request.path_params["video_id"])
+        if entry is None:
+            return JSONResponse({"error": "Video not found"}, status_code=404)
+        status = runner.start_proxy(entry.video_id, entry.metadata.path)
+        return JSONResponse(status)
+
+    async def proxy_endpoint(request: Request) -> Response:
+        video_id = request.path_params["video_id"]
+        entry = registry.get(video_id)
+        if entry is None:
+            return JSONResponse({"error": "Video not found"}, status_code=404)
+
+        if request.query_params.get("status") == "1":
+            return JSONResponse(runner.get_proxy_status(video_id))
+
+        proxy_path = runner.proxy_paths.get(video_id)
+        if proxy_path is None or not proxy_path.is_file():
+            return JSONResponse(runner.get_proxy_status(video_id), status_code=404)
+        return _range_file_response(request, proxy_path)
+
+    async def preview_command(request: Request) -> JSONResponse:
+        try:
+            payload = await request.json()
+        except json.JSONDecodeError:
+            return JSONResponse({"error": "Invalid JSON body"}, status_code=400)
+
+        entry = registry.get(str(payload.get("video_id") or ""))
+        if entry is None:
+            return JSONResponse({"error": "Video not found"}, status_code=404)
+
+        try:
+            crop, trim, options, output_path = _parse_export_payload(payload, entry)
+            meta = entry.metadata
+            norm_crop = normalize_crop(
+                crop,
+                meta.display_width,
+                meta.display_height,
+                even_snap=True,
+            )
+            argv = build_export_command(
+                meta.path,
+                output_path,
+                frame_width=meta.display_width,
+                frame_height=meta.display_height,
+                duration=meta.duration,
+                has_audio=meta.has_audio,
+                crop=crop,
+                trim=trim,
+                options=options,
+                include_progress=False,
+            )
+        except ValueError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
+
+        return JSONResponse(
+            {
+                "command": format_command(argv),
+                "output_path": str(output_path),
+                "normalized_crop": {
+                    "x": norm_crop.x,
+                    "y": norm_crop.y,
+                    "w": norm_crop.w,
+                    "h": norm_crop.h,
+                },
+            }
+        )
+
+    async def start_export(request: Request) -> JSONResponse:
+        try:
+            payload = await request.json()
+        except json.JSONDecodeError:
+            return JSONResponse({"error": "Invalid JSON body"}, status_code=400)
+
+        entry = registry.get(str(payload.get("video_id") or ""))
+        if entry is None:
+            return JSONResponse({"error": "Video not found"}, status_code=404)
+
+        try:
+            crop, trim, options, output_path = _parse_export_payload(payload, entry)
+            if output_path.exists() and not options.overwrite:
+                return JSONResponse(
+                    {
+                        "error": f"Output file already exists: {output_path.name}. "
+                        "Enable 'Overwrite existing file' or choose a new filename."
+                    },
+                    status_code=409,
+                )
+
+            meta = entry.metadata
+            argv = build_export_command(
+                meta.path,
+                output_path,
+                frame_width=meta.display_width,
+                frame_height=meta.display_height,
+                duration=meta.duration,
+                has_audio=meta.has_audio,
+                crop=crop,
+                trim=trim,
+                options=options,
+                include_progress=True,
+            )
+        except ValueError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
+
+        target_duration = (
+            max(0.05, trim.end - trim.start)
+            if trim is not None
+            else max(0.05, entry.metadata.duration)
+        )
+        job = runner.start_export(entry.video_id, output_path, argv, target_duration)
+        return JSONResponse(job.snapshot(), status_code=202)
+
+    async def export_progress(request: Request) -> Response:
+        job_id = request.path_params["job_id"]
+        if job_id not in runner.jobs:
+            return JSONResponse({"error": "Export job not found"}, status_code=404)
+
+        async def event_stream() -> AsyncIterator[str]:
+            async for snapshot in runner.iter_progress(job_id):
+                yield f"data: {json.dumps(snapshot)}\n\n"
+
+        return StreamingResponse(
+            event_stream(),
+            media_type="text/event-stream",
+            headers={
+                "Cache-Control": "no-cache",
+                "Connection": "keep-alive",
+            },
+        )
+
+    async def cancel_export(request: Request) -> JSONResponse:
+        job = await runner.cancel_export(request.path_params["job_id"])
+        if job is None:
+            return JSONResponse({"error": "Export job not found"}, status_code=404)
+        return JSONResponse(job.snapshot())
+
+    async def reveal_file(request: Request) -> JSONResponse:
+        if sys.platform != "darwin":
+            return JSONResponse({"error": "Reveal in Finder is macOS-only"}, status_code=501)
+        try:
+            body = await request.json()
+        except json.JSONDecodeError:
+            return JSONResponse({"error": "Invalid JSON body"}, status_code=400)
+
+        target = Path(str(body.get("path") or "")).expanduser().resolve()
+        if not target.exists():
+            return JSONResponse({"error": "File not found"}, status_code=404)
+
+        proc = await asyncio.create_subprocess_exec("open", "-R", str(target))
+        await proc.wait()
+        return JSONResponse({"ok": proc.returncode == 0})
+
+    routes = [
+        Route("/", index, methods=["GET"]),
+        Route("/api/health", health, methods=["GET"]),
+        Route("/api/videos/current", get_current_video, methods=["GET"]),
+        Route("/api/videos/open-path", open_path, methods=["POST"]),
+        Route("/api/videos/pick-local", pick_local_file, methods=["POST"]),
+        Route("/api/videos/upload", upload_video, methods=["POST"]),
+        Route("/api/videos/{video_id}/stream", stream_video, methods=["GET"]),
+        Route("/api/videos/{video_id}/frame", get_frame, methods=["GET"]),
+        Route("/api/videos/{video_id}/proxy", trigger_proxy, methods=["POST"]),
+        Route("/api/videos/{video_id}/proxy", proxy_endpoint, methods=["GET"]),
+        Route("/api/export/command", preview_command, methods=["POST"]),
+        Route("/api/export", start_export, methods=["POST"]),
+        Route("/api/export/{job_id}/progress", export_progress, methods=["GET"]),
+        Route("/api/export/{job_id}/cancel", cancel_export, methods=["POST"]),
+        Route("/api/reveal", reveal_file, methods=["POST"]),
+        Mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static"),
+    ]
+
+    return Starlette(routes=routes, lifespan=lifespan)

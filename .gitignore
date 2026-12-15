@@ -1,0 +1,18 @@
+# Python-generated files
+__pycache__/
+*.py[oc]
+build/
+dist/
+wheels/
+*.egg-info
+
+# Virtual environments
+.venv
+
+# Generated test media for UI verification (see AGENTS.md section 5)
+.testmedia/
+
+# Agent tooling
+.claude/
+.agents/
+AGENTS.md

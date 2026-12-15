@@ -1,0 +1,366 @@
+"""Async ffmpeg execution: frame extraction, proxy generation, and export job progress."""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import shutil
+import uuid
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, AsyncIterator, Literal
+
+from crop.ffmpeg.command import format_command
+
+JobStatus = Literal["queued", "running", "completed", "failed", "cancelled"]
+
+
+@dataclass(slots=True)
+class ExportJob:
+    """Tracks state and progress subscribers for a single background ffmpeg export."""
+
+    job_id: str
+    video_id: str
+    output_path: Path
+    command: str
+    target_duration: float
+    status: JobStatus = "queued"
+    progress: float = 0.0
+    fps: float = 0.0
+    speed: str = ""
+    out_time: float = 0.0
+    error: str | None = None
+    process: asyncio.subprocess.Process | None = field(default=None, repr=False)
+    _subscribers: set[asyncio.Queue[dict[str, Any]]] = field(default_factory=set, repr=False)
+
+    def snapshot(self) -> dict[str, Any]:
+        """Return a JSON-serializable snapshot of the job's current state."""
+        return {
+            "job_id": self.job_id,
+            "video_id": self.video_id,
+            "output_path": str(self.output_path),
+            "command": self.command,
+            "status": self.status,
+            "progress": round(self.progress, 2),
+            "fps": round(self.fps, 2),
+            "speed": self.speed,
+            "out_time": round(self.out_time, 3),
+            "target_duration": round(self.target_duration, 3),
+            "error": self.error,
+        }
+
+    def subscribe(self) -> asyncio.Queue[dict[str, Any]]:
+        """Register an SSE queue and enqueue the current snapshot immediately."""
+        queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=64)
+        self._subscribers.add(queue)
+        queue.put_nowait(self.snapshot())
+        return queue
+
+    def unsubscribe(self, queue: asyncio.Queue[dict[str, Any]]) -> None:
+        """Remove an SSE subscriber queue."""
+        self._subscribers.discard(queue)
+
+    def notify(self) -> None:
+        """Broadcast the latest snapshot to all active SSE subscribers."""
+        payload = self.snapshot()
+        for queue in list(self._subscribers):
+            if queue.full():
+                with contextlib.suppress(asyncio.QueueEmpty):
+                    queue.get_nowait()
+            with contextlib.suppress(asyncio.QueueFull):
+                queue.put_nowait(payload)
+
+
+def detect_available_encoders() -> list[str]:
+    """Check which supported H.264/HEVC encoders exist in the local ffmpeg binary."""
+    if shutil.which("ffmpeg") is None:
+        return []
+    import subprocess
+
+    proc = subprocess.run(
+        ["ffmpeg", "-hide_banner", "-encoders"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        return ["libx264"]
+
+    output = proc.stdout
+    candidates = ["libx264", "h264_videotoolbox", "hevc_videotoolbox"]
+    available = [enc for enc in candidates if enc in output]
+    return available or ["libx264"]
+
+
+class FFmpegRunner:
+    """Manages frame extraction, proxy transcoding, and concurrent export jobs."""
+
+    def __init__(self, cache_dir: Path) -> None:
+        self.cache_dir = cache_dir
+        self.cache_dir.mkdir(parents=True, exist_ok=True)
+        self.jobs: dict[str, ExportJob] = {}
+        self.proxy_paths: dict[str, Path] = {}
+        self.proxy_tasks: dict[str, asyncio.Task[Path]] = {}
+        self.proxy_errors: dict[str, str] = {}
+
+    async def extract_frame(
+        self,
+        source: Path,
+        timestamp: float,
+        max_width: int = 1280,
+    ) -> bytes:
+        """Extract a single auto-oriented JPEG frame at `timestamp` seconds."""
+        clamped_ts = max(0.0, float(timestamp))
+        cmd = [
+            "ffmpeg",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-ss",
+            f"{clamped_ts:.3f}",
+            "-i",
+            str(source),
+            "-frames:v",
+            "1",
+            "-vf",
+            f"scale='min({max_width},iw)':-2",
+            "-f",
+            "image2",
+            "-c:v",
+            "mjpeg",
+            "-q:v",
+            "3",
+            "pipe:1",
+        ]
+        proc = await asyncio.create_subprocess_exec(
+            *cmd,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        stdout_bytes, stderr_bytes = await proc.communicate()
+        if proc.returncode != 0 or not stdout_bytes:
+            # Fallback: retry from start of stream if seek overshot duration
+            if clamped_ts > 0.0:
+                return await self.extract_frame(source, 0.0, max_width=max_width)
+            detail = stderr_bytes.decode(errors="replace").strip() or "Failed to extract frame"
+            raise RuntimeError(detail)
+        return stdout_bytes
+
+    def get_proxy_status(self, video_id: str) -> dict[str, Any]:
+        """Return current proxy generation status for a video."""
+        proxy_path = self.proxy_paths.get(video_id)
+        if proxy_path and proxy_path.is_file():
+            return {"status": "ready", "url": f"/api/videos/{video_id}/proxy"}
+        if video_id in self.proxy_errors:
+            return {"status": "failed", "error": self.proxy_errors[video_id]}
+        task = self.proxy_tasks.get(video_id)
+        if task and not task.done():
+            return {"status": "generating"}
+        return {"status": "idle"}
+
+    def start_proxy(self, video_id: str, source: Path) -> dict[str, Any]:
+        """Ensure a browser-playable H.264 MP4 proxy is generated in the background."""
+        existing = self.proxy_paths.get(video_id)
+        if existing and existing.is_file():
+            return {"status": "ready", "url": f"/api/videos/{video_id}/proxy"}
+
+        task = self.proxy_tasks.get(video_id)
+        if task and not task.done():
+            return {"status": "generating"}
+
+        self.proxy_errors.pop(video_id, None)
+        self.proxy_tasks[video_id] = asyncio.create_task(self._build_proxy(video_id, source))
+        return {"status": "generating"}
+
+    async def _build_proxy(self, video_id: str, source: Path) -> Path:
+        target = self.cache_dir / f"{video_id}_proxy.mp4"
+        temp_target = self.cache_dir / f"{video_id}_proxy.tmp.mp4"
+
+        encoders = detect_available_encoders()
+        if "h264_videotoolbox" in encoders:
+            video_args = ["-c:v", "h264_videotoolbox", "-q:v", "55", "-allow_sw", "1"]
+        else:
+            video_args = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "24"]
+
+        cmd = [
+            "ffmpeg",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-y",
+            "-i",
+            str(source),
+            "-vf",
+            "scale='min(1280,iw)':-2",
+            *video_args,
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+            "-b:a",
+            "128k",
+            "-movflags",
+            "+faststart",
+            str(temp_target),
+        ]
+        proc = await asyncio.create_subprocess_exec(
+            *cmd,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        _, stderr_bytes = await proc.communicate()
+        if proc.returncode != 0 or not temp_target.is_file():
+            with contextlib.suppress(OSError):
+                temp_target.unlink()
+            err = stderr_bytes.decode(errors="replace").strip() or "Proxy generation failed"
+            self.proxy_errors[video_id] = err
+            raise RuntimeError(err)
+
+        temp_target.replace(target)
+        self.proxy_paths[video_id] = target
+        return target
+
+    def start_export(
+        self,
+        video_id: str,
+        output_path: Path,
+        argv: list[str],
+        target_duration: float,
+    ) -> ExportJob:
+        """Start an asynchronous ffmpeg export job and return its tracking record."""
+        job_id = uuid.uuid4().hex[:10]
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        job = ExportJob(
+            job_id=job_id,
+            video_id=video_id,
+            output_path=output_path,
+            command=format_command(argv),
+            target_duration=max(0.05, float(target_duration)),
+        )
+        self.jobs[job_id] = job
+        asyncio.create_task(self._run_export_job(job, argv))
+        return job
+
+    async def _run_export_job(self, job: ExportJob, argv: list[str]) -> None:
+        job.status = "running"
+        job.notify()
+
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                *argv,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+            job.process = proc
+
+            assert proc.stdout is not None
+            assert proc.stderr is not None
+
+            stderr_task = asyncio.create_task(proc.stderr.read())
+
+            while True:
+                line_bytes = await proc.stdout.readline()
+                if not line_bytes:
+                    break
+                line = line_bytes.decode(errors="replace").strip()
+                if "=" not in line:
+                    continue
+                key, _, value = line.partition("=")
+                self._apply_progress_kv(job, key.strip(), value.strip())
+                if key.strip() == "progress":
+                    job.notify()
+
+            return_code = await proc.wait()
+            stderr_bytes = await stderr_task
+            stderr_text = stderr_bytes.decode(errors="replace").strip()
+
+            if job.status == "cancelled":
+                with contextlib.suppress(OSError):
+                    if job.output_path.is_file():
+                        job.output_path.unlink()
+                job.notify()
+                return
+
+            if return_code == 0 and job.output_path.is_file():
+                job.progress = 100.0
+                job.status = "completed"
+            else:
+                job.status = "failed"
+                last_lines = "\n".join(stderr_text.splitlines()[-4:]) if stderr_text else ""
+                job.error = last_lines or f"ffmpeg exited with code {return_code}"
+        except Exception as exc:  # noqa: BLE001
+            if job.status != "cancelled":
+                job.status = "failed"
+                job.error = str(exc)
+        finally:
+            job.process = None
+            job.notify()
+
+    @staticmethod
+    def _apply_progress_kv(job: ExportJob, key: str, value: str) -> None:
+        if key == "out_time_us":
+            try:
+                seconds = max(0.0, int(value) / 1_000_000.0)
+                job.out_time = seconds
+                job.progress = min(99.5, (seconds / job.target_duration) * 100.0)
+            except ValueError:
+                pass
+        elif key == "out_time_ms" and job.out_time == 0.0:
+            try:
+                seconds = max(0.0, int(value) / 1_000_000.0)
+                job.out_time = seconds
+                job.progress = min(99.5, (seconds / job.target_duration) * 100.0)
+            except ValueError:
+                pass
+        elif key == "fps":
+            try:
+                job.fps = float(value)
+            except ValueError:
+                pass
+        elif key == "speed":
+            job.speed = value
+        elif key == "progress" and value == "end":
+            job.progress = 100.0
+
+    async def cancel_export(self, job_id: str) -> ExportJob | None:
+        """Cancel an in-flight export job by terminating its ffmpeg process."""
+        job = self.jobs.get(job_id)
+        if job is None:
+            return None
+        if job.status in {"completed", "failed", "cancelled"}:
+            return job
+
+        job.status = "cancelled"
+        proc = job.process
+        if proc is not None and proc.returncode is None:
+            proc.terminate()
+            try:
+                await asyncio.wait_for(proc.wait(), timeout=3.0)
+            except asyncio.TimeoutError:
+                proc.kill()
+        job.notify()
+        return job
+
+    async def iter_progress(self, job_id: str) -> AsyncIterator[dict[str, Any]]:
+        """Yield job snapshots until the export job finishes."""
+        job = self.jobs.get(job_id)
+        if job is None:
+            return
+        queue = job.subscribe()
+        try:
+            while True:
+                snapshot = await queue.get()
+                yield snapshot
+                if snapshot["status"] in {"completed", "failed", "cancelled"}:
+                    break
+        finally:
+            job.unsubscribe(queue)
+
+    async def shutdown(self) -> None:
+        """Cancel all running background proxy and export tasks on server shutdown."""
+        for task in self.proxy_tasks.values():
+            if not task.done():
+                task.cancel()
+        for job_id, job in list(self.jobs.items()):
+            if job.status in {"queued", "running"}:
+                await self.cancel_export(job_id)

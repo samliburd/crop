@@ -1,0 +1,102 @@
+# 5.2 `crop.ffmpeg` Subpackage (`src/crop/ffmpeg/`)
+
+- **Source File(s)**: [`src/crop/ffmpeg/__init__.py`](../src/crop/ffmpeg/__init__.py), [`src/crop/ffmpeg/probe.py`](../src/crop/ffmpeg/probe.py), [`src/crop/ffmpeg/command.py`](../src/crop/ffmpeg/command.py), [`src/crop/ffmpeg/runner.py`](../src/crop/ffmpeg/runner.py)
+- **CLI Entry Point**: Consumed internally by [`src/crop/__init__.py`](../src/crop/__init__.py) and [`src/crop/server.py`](../src/crop/server.py); no direct script entry point.
+- **Architectural Role**: Encapsulates all media inspection, pure `ffmpeg` argument-vector construction, frame/proxy generation, and background export execution. Rather than wrapping the unmaintained `kkroening/ffmpeg-python` library, the package executes `ffprobe` and `ffmpeg` directly via `subprocess` and `asyncio.create_subprocess_exec`, guaranteeing 1:1 parity between the previewed shell command and the executed encode, real-time `-progress pipe:1` parsing, and clean subprocess termination.
+
+## Execution Flow (`crop.ffmpeg`)
+
+```mermaid
+sequenceDiagram
+    participant Caller as server.py / cli
+    participant Probe as probe.py
+    participant Cmd as command.py
+    participant Run as runner.py
+    participant FF as ffmpeg / ffprobe
+
+    Caller->>Probe: async_probe_video(path)
+    Probe->>FF: ffprobe -v error -print_format json -show_format -show_streams
+    FF-->>Probe: JSON streams + format
+    Probe->>Probe: parse_probe_json() — resolve rotation and browser_playable
+    Probe-->>Caller: VideoMetadata
+
+    Caller->>Cmd: build_export_command(source, output, crop, trim, options)
+    Cmd->>Cmd: normalize_crop() + normalize_trim() + codec flags
+    Cmd-->>Caller: argv list + format_command(argv)
+
+    Caller->>Run: start_export(video_id, output_path, argv, target_duration)
+    Run->>FF: create_subprocess_exec(*argv with -progress pipe:1)
+    loop While stdout emits key=value lines
+        FF-->>Run: out_time_us, fps, speed, progress
+        Run->>Run: _apply_progress_kv() -> job.notify() to SSE queues
+    end
+    FF-->>Run: Exit code 0 or non-zero
+    Run-->>Caller: ExportJob terminal snapshot (completed, failed, or cancelled)
+```
+
+1. **Metadata Normalization (`probe.py`)**: `probe_video()` / `async_probe_video()` invoke `ffprobe` with `-print_format json -show_format -show_streams` and pass the parsed JSON to `parse_probe_json()`. Display-matrix rotation (`90` / `270` degrees) swaps `raw_width` and `raw_height` into `display_width` and `display_height`, while `browser_playable` flags non-HTML5 containers/codecs for proxy fallback.
+2. **Pure Command Construction (`command.py`)**: `build_export_command()` validates `ExportOptions`, clamps `CropSpec` via `normalize_crop()` (enforcing even dimensions for 4:2:0 codecs), normalizes `TrimSpec` via `normalize_trim()`, and assembles the ordered `ffmpeg` `argv` list.
+3. **Async Execution & Progress Streaming (`runner.py`)**: `FFmpegRunner.start_export()` registers an `ExportJob` and launches `_run_export_job()` as an `asyncio` task. It parses `key=value` lines from `-progress pipe:1` until `progress=end`, pushes updates to non-blocking `asyncio.Queue` subscribers, and exposes `cancel_export()` (`terminate()` with `3.0 s` timeout before `kill()`).
+
+## Data Models, Constants, & State
+
+| Symbol | Module | Type / Value | Architectural Purpose |
+| :--- | :--- | :--- | :--- |
+| `BROWSER_VIDEO_CONTAINERS` | `probe.py` | `frozenset({".mp4", ".m4v", ".mov", ".webm"})` | Extensions eligible for direct `<video>` Range streaming. |
+| `MP4_COMPAT_CODECS` | `probe.py` | `frozenset({"h264", "av1"})` | Video codecs playable in MP4/MOV `<video>` without transcoding. |
+| `WEBM_COMPAT_CODECS` | `probe.py` | `frozenset({"vp8", "vp9", "av1"})` | Video codecs playable in WebM containers. |
+| `BROWSER_8BIT_PIX_FMTS` | `probe.py` | `frozenset({"yuv420p", "yuvj420p", "nv12"})` | 8-bit 4:2:0 pixel formats supported across major browsers. |
+| `BROWSER_AUDIO_CODECS` | `probe.py` | `frozenset({"aac", "mp3", "opus", "vorbis", "flac", "pcm_s16le"})` | Audio streams that do not break native `<video>` playback. |
+| `ProbeError` | `probe.py` | `class ProbeError(RuntimeError)` | Raised on missing files, invalid `ffprobe` exit/JSON, or audio-only inputs. |
+| `VideoMetadata` | `probe.py` | Frozen dataclass (`slots=True`) | Holds `path`, `filename`, `size_bytes`, `container_format`, `duration`, `raw_width`, `raw_height`, `rotation`, `display_width`, `display_height`, `fps`, `video_codec`, `pix_fmt`, `has_audio`, `audio_codec`, `browser_playable`. |
+| `EncoderName` / `VALID_ENCODERS` | `command.py` | `Literal["libx264", "h264_videotoolbox", "hevc_videotoolbox"]` | Supported output video encoders. |
+| `AudioMode` / `VALID_AUDIO_MODES` | `command.py` | `Literal["copy", "aac", "mute"]` | Supported output audio handling strategies. |
+| `VALID_PRESETS` | `command.py` | `frozenset` of 9 x264 speed presets | Whitelisted `-preset` values (`ultrafast` through `veryslow`). |
+| `CropSpec` | `command.py` | Frozen dataclass `(x: int, y: int, w: int, h: int)` | Display-oriented crop rectangle in pixels. |
+| `TrimSpec` | `command.py` | Frozen dataclass `(start: float, end: float)` | Trim interval in seconds. |
+| `ExportOptions` | `command.py` | Frozen dataclass (`encoder="libx264"`, `crf=18`, `preset="medium"`, `audio_mode="copy"`, `even_snap=True`, `overwrite=False`) | Validated encoding options (`__post_init__` checks encoder, audio mode, preset, and `0 <= crf <= 51`). |
+| `JobStatus` | `runner.py` | `Literal["queued", "running", "completed", "failed", "cancelled"]` | Export lifecycle state machine states. |
+| `ExportJob` | `runner.py` | Dataclass (`slots=True`) | Tracks `job_id`, `video_id`, `output_path`, `command`, `target_duration`, progress telemetry (`progress`, `fps`, `speed`, `out_time`), `process`, and `_subscribers` SSE queues. |
+
+## Symbol & Function Inventory
+
+| Symbol | Module | Signature & Return Type | Detailed Behavior & Side Effects |
+| :--- | :--- | :--- | :--- |
+| `_parse_fps` | `probe.py` | `(rate_str: str \| None) -> float` | Parses rational frame rates (e.g., `"30000/1001"`) via `fractions.Fraction`; returns `0.0` on invalid or zero denominators. |
+| `_extract_rotation` | `probe.py` | `(video_stream: dict[str, Any]) -> int` | Reads clockwise rotation (`% 360`) from `side_data_list` (`"Display Matrix"`) with fallback to `tags.rotate`. |
+| `_is_browser_playable` | `probe.py` | `(suffix: str, video_codec: str, pix_fmt: str, has_audio: bool, audio_codec: str \| None) -> bool` | Checks extension + codec + 8-bit `pix_fmt` + audio codec compatibility to decide direct playback vs proxy fallback. |
+| `parse_probe_json` | `probe.py` | `(payload: dict[str, Any], path: Path) -> VideoMetadata` | Pure parser mapping `ffprobe` JSON to `VideoMetadata`; swaps `display_width`/`display_height` for `90`/`270` rotations and defaults unknown FPS to `30.0`. |
+| `probe_video` | `probe.py` | `(path: Path) -> VideoMetadata` | Synchronous `subprocess.run()` wrapper around `ffprobe` used by CLI startup and tests. |
+| `async_probe_video` | `probe.py` | `async (path: Path) -> VideoMetadata` | Non-blocking `asyncio.create_subprocess_exec()` wrapper used by Starlette routes and lifespan. |
+| `_snap_even_down` | `command.py` | `(value: int, minimum: int = 2) -> int` | Masks `value & ~1` and clamps at `minimum` to satisfy `yuv420p` even-dimension constraints. |
+| `normalize_crop` | `command.py` | `(crop: CropSpec, frame_width: int, frame_height: int, *, even_snap: bool = True) -> CropSpec` | Clamps `x`, `y`, `w`, `h` within `[0..frame_width, 0..frame_height]` and snaps `w`/`h` to even multiples when `even_snap` is true. |
+| `normalize_trim` | `command.py` | `(trim: TrimSpec \| None, duration: float) -> TrimSpec \| None` | Clamps `[start, end]` to `[0, duration]`, rejects ranges `< 0.05 s`, and returns `None` when spanning the entire clip (`start <= 0.005` and `abs(duration - end) <= 0.02`). |
+| `_videotoolbox_quality` | `command.py` | `(crf: int) -> int` | Maps CRF `0..51` to VideoToolbox `-q:v` `25..95` (`round(100 - crf * 1.9)`). |
+| `build_export_command` | `command.py` | `(source: Path, output: Path, *, frame_width: int, frame_height: int, duration: float, has_audio: bool, crop: CropSpec, trim: TrimSpec \| None = None, options: ExportOptions \| None = None, include_progress: bool = False) -> list[str]` | Builds complete `ffmpeg` argument list with `-y`/`-n`, optional `-progress pipe:1 -nostats`, `-ss` before `-i`, `-t`, `-vf crop=...`, encoder flags, audio handling, and `+faststart`. |
+| `format_command` | `command.py` | `(argv: list[str]) -> str` | POSIX shell-quotes `argv` using `shlex.join()`. |
+| `detect_available_encoders` | `runner.py` | `() -> list[str]` | Runs `ffmpeg -encoders` and returns detected subset of `["libx264", "h264_videotoolbox", "hevc_videotoolbox"]`. |
+| `FFmpegRunner.extract_frame` | `runner.py` | `async (source: Path, timestamp: float, max_width: int = 1280) -> bytes` | Extracts a single MJPEG frame (`-q:v 3`) via `pipe:1`; retries at `0.0 s` if seeking past EOF yields empty output. |
+| `FFmpegRunner.start_proxy` / `get_proxy_status` / `_build_proxy` | `runner.py` | `start_proxy(video_id: str, source: Path) -> dict[str, Any]` | Deduplicates background H.264/AAC MP4 proxy generation (capped at `1280px` width, preferring `h264_videotoolbox` if available) into `cache_dir` via atomic `.tmp.mp4` rename. |
+| `FFmpegRunner.start_export` / `_run_export_job` | `runner.py` | `start_export(video_id: str, output_path: Path, argv: list[str], target_duration: float) -> ExportJob` | Launches async export subprocess, parses `out_time_us`/`out_time_ms`/`fps`/`speed`/`progress`, drains `stderr`, and updates job state. |
+| `FFmpegRunner.cancel_export` / `iter_progress` / `shutdown` | `runner.py` | `async` lifecycle methods | Terminates running `ffmpeg` exports (removing partial output files), streams SSE snapshots, and cleans up all active tasks on server shutdown. |
+
+## CLI Flag & Option Mapping Matrix
+
+| `ExportOptions` / `CropSpec` / `TrimSpec` Field | Valid Values / Default | Mapped `ffmpeg` CLI Arguments |
+| :--- | :--- | :--- |
+| `options.overwrite` | `bool` (default `False`) | `-y` when `True`, `-n` when `False`. |
+| `include_progress` | `bool` (default `False`) | `-progress pipe:1 -nostats` when `True` (set on `/api/export`, omitted on `/api/export/command`). |
+| `trim.start` / `trim.end` | `float` seconds (optional) | `-ss <start:.3f>` placed before `-i`, plus `-t <end - start:.3f>` after `-i` (omitted when spanning full video). |
+| `crop` (`x`, `y`, `w`, `h`) | Clamped even `int` pixels | `-vf crop=<w>:<h>:<x>:<y>`. |
+| `options.encoder == "libx264"` | `crf=18`, `preset="medium"` | `-c:v libx264 -crf <crf> -preset <preset> -pix_fmt yuv420p`. |
+| `options.encoder == "h264_videotoolbox"` | `crf` mapped to `-q:v` | `-c:v h264_videotoolbox -q:v <25..95> -allow_sw 1 -pix_fmt yuv420p`. |
+| `options.encoder == "hevc_videotoolbox"` | `crf` mapped to `-q:v` | `-c:v hevc_videotoolbox -q:v <25..95> -allow_sw 1 -tag:v hvc1 -pix_fmt yuv420p`. |
+| `options.audio_mode` | `"copy"` (default), `"aac"`, `"mute"` | `-an` if `not has_audio` or `"mute"`; `-c:a copy` for `"copy"`; `-c:a aac -b:a 192k` for `"aac"`. |
+| `output.suffix` | `.mp4`, `.mov`, `.m4v` | Appends `-movflags +faststart` for progressive web playback. |
+
+## Internal Mechanics, Error Handling, & Signal Contract
+
+- **Rotation-Aware Display Coordinates**: `ffmpeg` automatically applies display-matrix rotation before evaluating `-vf` filters by default. `parse_probe_json()` mirrors this by swapping `display_width` and `display_height` whenever `rotation in (90, 270)`, guaranteeing browser SVG pixel coordinates align 1:1 with `-vf crop=w:h:x:y`.
+- **MKV vs WebM Container Disambiguation**: `ffprobe` reports `format_name="matroska,webm"` for both `.mkv` and `.webm` files. `_is_browser_playable()` checks `path.suffix.lower()` alongside codec and 8-bit `pix_fmt` so `.mkv` files properly trigger proxy fallback rather than failing inside `<video>`.
+- **Backpressure-Safe SSE Queues**: `ExportJob.notify()` caps each subscriber queue at `maxsize=64` and evicts the oldest snapshot if a slow client lags behind `ffmpeg`'s progress cadence, preventing memory leaks during long encodes.
+- **Process Cleanup**: `cancel_export()` deletes any partially written `output_path` after `terminate()`/`kill()` completes, and `shutdown()` cancels all pending proxy tasks and active export jobs on server exit.

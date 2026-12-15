@@ -1,0 +1,402 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#121216">
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><rect x='2' y='2' width='12' height='12' fill='none' stroke='%239f86ff' stroke-width='2.5' rx='1.5'/></svg>">
+  <title>crop — Interactive Video Cropper</title>
+
+  <link rel="stylesheet" href="/static/vendor/fonts.css">
+  <link rel="modulepreload" href="/static/vendor/material-web.js">
+  <script type="module" src="/static/vendor/material-web.js"></script>
+
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body class="md-typescale-body-medium">
+  <div id="drop-overlay" class="drop-overlay" hidden aria-hidden="true">
+    <div class="drop-overlay-card">
+      <p class="drop-title md-typescale-title-large">Drop video to open</p>
+      <p class="drop-sub md-typescale-body-medium">MP4, MOV, WebM, MKV, AVI, ProRes, HEVC</p>
+    </div>
+  </div>
+
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true"></span>
+        <h1 class="brand-title md-typescale-title-large">crop</h1>
+      </div>
+
+      <div class="open-controls">
+        <md-filled-button id="btn-pick-local" type="button">
+          <md-icon slot="icon" aria-hidden="true">folder_open</md-icon>
+          Open File…
+        </md-filled-button>
+
+        <md-outlined-button id="btn-browse-upload" type="button">
+          Browse / Upload…
+        </md-outlined-button>
+        <input id="file-input" type="file" accept="video/*" hidden>
+
+        <form id="open-path-form" class="path-form" autocomplete="off">
+          <md-outlined-text-field
+            id="path-input"
+            class="path-input"
+            aria-label="Local video path"
+            placeholder="Local video path, e.g. /path/to/video.mp4"
+            spellcheck="false"
+            autocomplete="off"
+          ></md-outlined-text-field>
+          <md-text-button id="btn-load-path" type="submit">Load</md-text-button>
+        </form>
+      </div>
+
+      <md-text-button id="btn-info" class="topbar-info" type="button" disabled>
+        <md-icon slot="icon" aria-hidden="true">info</md-icon>
+        Info
+      </md-text-button>
+    </header>
+
+    <main class="workspace">
+      <section class="viewport-column" aria-label="Video preview and crop stage">
+        <div id="stage-viewport" class="stage-viewport">
+          <div id="empty-state" class="empty-state">
+            <p class="empty-heading md-typescale-title-large">Open a video to crop</p>
+            <p class="empty-copy md-typescale-body-medium">
+              Drop a video file anywhere in this window, use <strong>Open File…</strong>,
+              or pass a path via <code>uv run crop video.mp4</code>.
+            </p>
+            <div class="empty-actions">
+              <md-filled-button id="btn-empty-pick" type="button">
+                <md-icon slot="icon" aria-hidden="true">video_file</md-icon>
+                Choose Video…
+              </md-filled-button>
+            </div>
+          </div>
+
+          <div id="stage-frame" class="stage-frame" hidden>
+            <video
+              id="video-player"
+              class="stage-media"
+              playsinline
+              preload="metadata"
+            ></video>
+            <img
+              id="frame-fallback"
+              class="stage-media"
+              alt="Current video frame preview"
+              hidden
+            >
+
+            <svg
+              id="crop-svg"
+              class="crop-svg"
+              aria-label="Interactive crop region"
+            >
+              <defs>
+                <mask id="crop-scrim-mask">
+                  <rect id="mask-bg" x="0" y="0" width="100%" height="100%" fill="white"></rect>
+                  <rect id="mask-hole" x="0" y="0" width="100%" height="100%" fill="black"></rect>
+                </mask>
+              </defs>
+
+              <rect
+                id="scrim-rect"
+                x="0"
+                y="0"
+                width="100%"
+                height="100%"
+                fill="rgba(13, 14, 16, 0.64)"
+                mask="url(#crop-scrim-mask)"
+                class="scrim-rect"
+              ></rect>
+
+              <g id="thirds-grid" class="thirds-grid" aria-hidden="true">
+                <line id="grid-v1"></line>
+                <line id="grid-v2"></line>
+                <line id="grid-h1"></line>
+                <line id="grid-h2"></line>
+              </g>
+
+              <rect
+                id="crop-box"
+                class="crop-box"
+                tabindex="0"
+                role="group"
+                aria-roledescription="crop box"
+                aria-label="Crop box. Drag to move or use arrow keys to nudge."
+              ></rect>
+
+              <g id="crop-handles" class="crop-handles">
+                <rect class="handle handle-nw" data-handle="nw" aria-label="Resize top-left corner"></rect>
+                <rect class="handle handle-n" data-handle="n" aria-label="Resize top edge"></rect>
+                <rect class="handle handle-ne" data-handle="ne" aria-label="Resize top-right corner"></rect>
+                <rect class="handle handle-e" data-handle="e" aria-label="Resize right edge"></rect>
+                <rect class="handle handle-se" data-handle="se" aria-label="Resize bottom-right corner"></rect>
+                <rect class="handle handle-s" data-handle="s" aria-label="Resize bottom edge"></rect>
+                <rect class="handle handle-sw" data-handle="sw" aria-label="Resize bottom-left corner"></rect>
+                <rect class="handle handle-w" data-handle="w" aria-label="Resize left edge"></rect>
+              </g>
+            </svg>
+
+            <div id="crop-pill" class="crop-pill" aria-hidden="true">0 × 0</div>
+            <div id="proxy-banner" class="proxy-banner md-typescale-body-small" hidden aria-live="polite"></div>
+          </div>
+        </div>
+
+        <footer class="transport-bar" aria-label="Playback and trim timeline">
+          <div class="transport-controls">
+            <md-filled-tonal-button id="btn-play" type="button" disabled>
+              Play
+            </md-filled-tonal-button>
+            <md-outlined-button id="btn-step-back" type="button" title="Previous frame (,)" disabled>
+              −1f
+            </md-outlined-button>
+            <md-outlined-button id="btn-step-fwd" type="button" title="Next frame (.)" disabled>
+              +1f
+            </md-outlined-button>
+
+            <div class="time-readout" aria-label="Current playback time">
+              <span id="time-current">00:00.00</span>
+              <span class="time-sep">/</span>
+              <span id="time-duration">00:00.00</span>
+              <span class="trim-len-pill">Clip: <strong id="trim-duration">0.00s</strong></span>
+            </div>
+
+            <div class="trim-buttons">
+              <md-outlined-button id="btn-set-in" type="button" title="Set trim start (I)" disabled>
+                Set In
+              </md-outlined-button>
+              <md-outlined-button id="btn-set-out" type="button" title="Set trim end (O)" disabled>
+                Set Out
+              </md-outlined-button>
+              <label class="toggle-chip">
+                <md-checkbox id="chk-loop-trim" touch-target="wrapper" checked disabled></md-checkbox>
+                <span>Loop Trim</span>
+              </label>
+            </div>
+          </div>
+
+          <div id="timeline-track" class="timeline-track is-disabled" role="group" aria-label="Video timeline and trim range">
+            <div class="timeline-rail"></div>
+            <div id="trim-dim-left" class="trim-dim trim-dim-left"></div>
+            <div id="trim-dim-right" class="trim-dim trim-dim-right"></div>
+            <div id="trim-active-span" class="trim-active-span"></div>
+            <div id="hover-guide" class="hover-guide" hidden></div>
+            <div id="playhead-marker" class="playhead-marker">
+              <span class="playhead-cap" aria-hidden="true"></span>
+            </div>
+            <button
+              id="trim-handle-in"
+              type="button"
+              class="trim-handle trim-handle-in"
+              role="slider"
+              tabindex="-1"
+              aria-disabled="true"
+              aria-label="Trim start"
+              title="Drag to set trim start (or press I at playhead)"
+            >
+              <span class="trim-handle-grip" aria-hidden="true"></span>
+            </button>
+            <button
+              id="trim-handle-out"
+              type="button"
+              class="trim-handle trim-handle-out"
+              role="slider"
+              tabindex="-1"
+              aria-disabled="true"
+              aria-label="Trim end"
+              title="Drag to set trim end (or press O at playhead)"
+            >
+              <span class="trim-handle-grip" aria-hidden="true"></span>
+            </button>
+          </div>
+        </footer>
+      </section>
+
+      <aside class="inspector" aria-label="Crop, trim, and export settings">
+        <details open class="panel-section">
+          <summary class="section-header">
+            <span class="section-title-group">
+              <md-icon class="chevron chevron-open" aria-hidden="true">keyboard_arrow_down</md-icon>
+              <md-icon class="chevron chevron-closed" aria-hidden="true">keyboard_arrow_right</md-icon>
+              <h2 class="md-typescale-title-medium">Crop Geometry</h2>
+            </span>
+            <md-text-button id="btn-reset-crop" class="section-action" type="button" disabled>
+              Reset
+            </md-text-button>
+          </summary>
+
+          <div class="section-body">
+            <md-chip-set class="preset-chips" aria-label="Aspect ratio presets">
+              <md-filter-chip class="preset-chip" label="Free" data-aspect="free" selected></md-filter-chip>
+              <md-filter-chip class="preset-chip" label="16:9" data-aspect="16:9"></md-filter-chip>
+              <md-filter-chip class="preset-chip" label="9:16" data-aspect="9:16"></md-filter-chip>
+              <md-filter-chip class="preset-chip" label="1:1" data-aspect="1:1"></md-filter-chip>
+              <md-filter-chip class="preset-chip" label="4:5" data-aspect="4:5"></md-filter-chip>
+              <md-filter-chip class="preset-chip" label="4:3" data-aspect="4:3"></md-filter-chip>
+              <md-filter-chip class="preset-chip" label="21:9" data-aspect="21:9"></md-filter-chip>
+            </md-chip-set>
+
+            <div class="coord-grid">
+              <md-outlined-text-field id="input-x" label="X" type="number" step="any" value="0" disabled></md-outlined-text-field>
+              <md-outlined-text-field id="input-y" label="Y" type="number" step="any" value="0" disabled></md-outlined-text-field>
+              <md-outlined-text-field id="input-w" label="Width" type="number" step="any" value="0" disabled></md-outlined-text-field>
+              <md-outlined-text-field id="input-h" label="Height" type="number" step="any" value="0" disabled></md-outlined-text-field>
+            </div>
+          </div>
+        </details>
+
+        <md-divider></md-divider>
+
+        <details open class="panel-section">
+          <summary class="section-header">
+            <span class="section-title-group">
+              <md-icon class="chevron chevron-open" aria-hidden="true">keyboard_arrow_down</md-icon>
+              <md-icon class="chevron chevron-closed" aria-hidden="true">keyboard_arrow_right</md-icon>
+              <h2 class="md-typescale-title-medium">Trim Range</h2>
+            </span>
+            <md-text-button id="btn-reset-trim" class="section-action" type="button" disabled>
+              Reset
+            </md-text-button>
+          </summary>
+
+          <div class="section-body">
+            <div class="coord-grid">
+              <md-outlined-text-field id="input-trim-start" label="Start (s)" type="number" step="any" value="0" disabled></md-outlined-text-field>
+              <md-outlined-text-field id="input-trim-end" label="End (s)" type="number" step="any" value="0" disabled></md-outlined-text-field>
+            </div>
+          </div>
+        </details>
+
+        <md-divider></md-divider>
+
+        <details open class="panel-section">
+          <summary class="section-header">
+            <span class="section-title-group">
+              <md-icon class="chevron chevron-open" aria-hidden="true">keyboard_arrow_down</md-icon>
+              <md-icon class="chevron chevron-closed" aria-hidden="true">keyboard_arrow_right</md-icon>
+              <h2 class="md-typescale-title-medium">Export Settings</h2>
+            </span>
+          </summary>
+
+          <div class="section-body">
+            <div class="form-stack">
+              <md-outlined-select id="select-encoder" label="Encoder" value="libx264">
+                <md-select-option value="libx264" selected>
+                  <div slot="headline">Software H.264 (libx264)</div>
+                </md-select-option>
+              </md-outlined-select>
+
+              <div class="field">
+                <div class="field-label-row">
+                  <label for="input-crf">Quality (CRF)</label>
+                  <span id="crf-value" class="tabular">18</span>
+                </div>
+                <md-slider id="input-crf" min="10" max="32" step="1" value="18" labeled></md-slider>
+              </div>
+
+              <md-outlined-select id="select-audio" label="Audio" value="copy">
+                <md-select-option value="copy" selected>
+                  <div slot="headline">Copy original stream</div>
+                </md-select-option>
+                <md-select-option value="aac">
+                  <div slot="headline">Re-encode AAC 192k</div>
+                </md-select-option>
+                <md-select-option value="mute">
+                  <div slot="headline">Remove audio (mute)</div>
+                </md-select-option>
+              </md-outlined-select>
+
+              <md-outlined-text-field
+                id="input-output"
+                class="output-textarea"
+                label="Output path"
+                type="textarea"
+                rows="2"
+                spellcheck="false"
+                autocomplete="off"
+                placeholder="/path/to/video_cropped.mp4…"
+                disabled
+              ></md-outlined-text-field>
+
+              <label class="checkbox-row">
+                <md-checkbox id="chk-overwrite" touch-target="wrapper"></md-checkbox>
+                <span>Overwrite existing output file</span>
+              </label>
+            </div>
+          </div>
+        </details>
+
+        <md-divider></md-divider>
+
+        <details open class="panel-section">
+          <summary class="section-header">
+            <span class="section-title-group">
+              <md-icon class="chevron chevron-open" aria-hidden="true">keyboard_arrow_down</md-icon>
+              <md-icon class="chevron chevron-closed" aria-hidden="true">keyboard_arrow_right</md-icon>
+              <h2 class="md-typescale-title-medium">FFmpeg Command</h2>
+            </span>
+            <span class="copy section-action">
+              <md-text-button
+                id="btn-copy-cmd"
+                type="button"
+                aria-label="Copy ffmpeg command"
+              >
+                <md-icon slot="icon" aria-hidden="true">content_copy</md-icon>
+                Copy
+              </md-text-button>
+              <span id="copy-tip" class="copy-tip md-typescale-label-small" role="status"></span>
+            </span>
+          </summary>
+
+          <div class="section-body">
+            <pre class="command-box"><code id="ffmpeg-cmd" translate="no">Open a video to preview command…</code></pre>
+          </div>
+        </details>
+
+        <div class="export-footer">
+          <div class="export-actions">
+            <md-filled-button id="btn-export" class="btn-full" type="button" disabled>
+              <md-icon slot="icon" aria-hidden="true">content_cut</md-icon>
+              Export Video
+            </md-filled-button>
+            <md-outlined-button id="btn-cancel-export" type="button" hidden>
+              Cancel
+            </md-outlined-button>
+          </div>
+
+          <div id="export-progress-wrap" class="progress-wrap" hidden>
+            <div class="progress-meta">
+              <span id="export-status-text">Exporting…</span>
+              <span id="export-pct" class="tabular">0%</span>
+            </div>
+            <md-linear-progress id="export-progress" value="0"></md-linear-progress>
+          </div>
+
+          <div id="export-result" class="export-result" role="status" aria-live="polite"></div>
+          <md-outlined-button id="btn-reveal" class="btn-full" type="button" hidden>
+            Reveal in Finder
+          </md-outlined-button>
+        </div>
+      </aside>
+    </main>
+  </div>
+
+  <md-dialog id="info-dialog" aria-labelledby="info-dialog-title">
+    <div slot="headline" id="info-dialog-title">Video info</div>
+    <form slot="content" id="info-dialog-form" method="dialog">
+      <dl id="info-list" class="info-list"></dl>
+    </form>
+    <div slot="actions">
+      <md-text-button form="info-dialog-form" value="close">Close</md-text-button>
+    </div>
+  </md-dialog>
+
+  <div id="sr-announcer" class="visually-hidden" aria-live="polite"></div>
+
+  <script type="module" src="/static/app.js"></script>
+</body>
+</html>
