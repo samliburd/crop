@@ -194,6 +194,39 @@ const trimBar = new TrimBar({
   onTrimChange: () => scheduleCommandPreview(),
 });
 
+// Clip-length pill: click to type a duration; the trim end moves to start + duration.
+const clipPill = document.getElementById('trim-len-btn');
+const clipValue = document.getElementById('trim-duration');
+clipPill.addEventListener('click', () => {
+  if (!state.video || clipPill.querySelector('input')) return;
+  const input = document.createElement('input');
+  input.type = 'number';
+  input.step = 'any';
+  input.className = 'clip-input';
+  input.setAttribute('aria-label', 'Clip duration in seconds');
+  input.value = Math.max(0, trimBar.trimEnd - trimBar.trimStart).toFixed(3);
+  clipValue.hidden = true;
+  clipValue.after(input);
+  let done = false;
+  const finish = (apply) => {
+    if (done) return;
+    done = true;
+    const value = Number(input.value);
+    input.remove();
+    clipValue.hidden = false;
+    if (apply && Number.isFinite(value) && value > 0) trimBar.setClipLength(value);
+    clipPill.focus();
+  };
+  input.addEventListener('keydown', (event) => {
+    event.stopPropagation();
+    if (event.key === 'Enter') finish(true);
+    else if (event.key === 'Escape') finish(false);
+  });
+  input.addEventListener('blur', () => finish(true));
+  input.focus();
+  input.select();
+});
+
 async function autoResizeOutputPath() {
   const field = el.inputOutput;
   await field.updateComplete?.catch(() => {});
@@ -1028,7 +1061,7 @@ function renderSegments() {
 
     const length = document.createElement('span');
     length.className = 'segment-len tabular';
-    length.textContent = `${(seg.end - seg.start).toFixed(2)}s`;
+    length.textContent = `${(seg.end - seg.start).toFixed(3)}s`;
 
     const remove = document.createElement('button');
     remove.type = 'button';
@@ -1044,7 +1077,7 @@ function renderSegments() {
 
   const total = state.segments.reduce((sum, seg) => sum + seg.end - seg.start, 0);
   el.segmentSummary.hidden = state.segments.length === 0;
-  el.segmentSummary.textContent = `${state.segments.length} segment${state.segments.length === 1 ? '' : 's'}, ${total.toFixed(2)}s kept. Export uses these instead of the trim range.`;
+  el.segmentSummary.textContent = `${state.segments.length} segment${state.segments.length === 1 ? '' : 's'}, ${total.toFixed(3)}s kept. Export uses these instead of the trim range.`;
   el.btnClearSegments.disabled = state.segments.length === 0;
 
   el.segmentLayer.replaceChildren(

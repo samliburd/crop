@@ -3,10 +3,11 @@
  */
 
 export function formatTime(seconds) {
-  const safe = Math.max(0, Number(seconds) || 0);
-  const mins = Math.floor(safe / 60);
-  const secs = safe - mins * 60;
-  return `${String(mins).padStart(2, '0')}:${secs.toFixed(2).padStart(5, '0')}`;
+  // Round to whole milliseconds first so 59.9996 becomes 01:00.000, not 00:60.000.
+  const totalMs = Math.round(Math.max(0, Number(seconds) || 0) * 1000);
+  const mins = Math.floor(totalMs / 60000);
+  const secs = (totalMs - mins * 60000) / 1000;
+  return `${String(mins).padStart(2, '0')}:${secs.toFixed(3).padStart(6, '0')}`;
 }
 
 export class TrimBar {
@@ -85,6 +86,12 @@ export class TrimBar {
     this.playheadMarker.style.left = `${pct}%`;
   }
 
+  /** Set the kept length in seconds, keeping the start and moving the end (clamped to the clip). */
+  setClipLength(length) {
+    if (this.duration <= 0) return;
+    this.setTrim(this.trimStart, this.trimStart + (Number(length) || 0), { notify: true });
+  }
+
   setTrim(start, end, { notify = false } = {}) {
     if (this.duration <= 0) return;
     const minGap = Math.min(0.05, this.duration / 2);
@@ -115,19 +122,19 @@ export class TrimBar {
     this.handleOut.style.left = `${endPct}%`;
 
     this.handleIn.setAttribute('aria-valuemin', '0');
-    this.handleIn.setAttribute('aria-valuemax', this.trimEnd.toFixed(2));
-    this.handleIn.setAttribute('aria-valuenow', this.trimStart.toFixed(2));
+    this.handleIn.setAttribute('aria-valuemax', this.trimEnd.toFixed(3));
+    this.handleIn.setAttribute('aria-valuenow', this.trimStart.toFixed(3));
     this.handleIn.setAttribute('aria-valuetext', formatTime(this.trimStart));
 
-    this.handleOut.setAttribute('aria-valuemin', this.trimStart.toFixed(2));
-    this.handleOut.setAttribute('aria-valuemax', this.duration.toFixed(2));
-    this.handleOut.setAttribute('aria-valuenow', this.trimEnd.toFixed(2));
+    this.handleOut.setAttribute('aria-valuemin', this.trimStart.toFixed(3));
+    this.handleOut.setAttribute('aria-valuemax', this.duration.toFixed(3));
+    this.handleOut.setAttribute('aria-valuenow', this.trimEnd.toFixed(3));
     this.handleOut.setAttribute('aria-valuetext', formatTime(this.trimEnd));
 
-    this.inputTrimStart.value = this.trimStart.toFixed(2);
-    this.inputTrimEnd.value = this.trimEnd.toFixed(2);
+    this.inputTrimStart.value = this.trimStart.toFixed(3);
+    this.inputTrimEnd.value = this.trimEnd.toFixed(3);
     if (this.trimDurationEl) {
-      this.trimDurationEl.textContent = `${Math.max(0, this.trimEnd - this.trimStart).toFixed(2)}s`;
+      this.trimDurationEl.textContent = `${Math.max(0, this.trimEnd - this.trimStart).toFixed(3)}s`;
     }
     this.setCurrentTime(this.currentTime);
   }

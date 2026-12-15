@@ -81,6 +81,7 @@ node gen.mjs > <repo>/src/crop/static/themes.css
 
 - **Export settings**: preset select (`/api/presets`), format (Video / GIF / WebM / Audio only), rate mode (quality CRF or target size), max dimension, speed, fps, rotate and flip checkboxes. `syncFormatUI()` shows the option group for the chosen format; `buildOptionsPayload()` is the single place options are serialised. A live size estimate sits under the command preview.
 - **Segments**: `#btn-add-segment` keeps the current In/Out range, `#btn-cut-out` removes it from the kept set, Clear resets. `subtractRange()` / `setSegments()` / `renderSegments()` maintain the list and the translucent blocks in `#segment-layer`.
+- **Trim precision**: all times display to the millisecond (`formatTime()` rounds to whole ms first). The `Clip: n.nnns` pill is a button: click it to type a duration and the trim end moves to `start + duration` (clamped to the clip; Enter/blur applies, Esc cancels) via `TrimBar.setClipLength()`.
 - **Crop helpers**: Centre, Detect borders (`/cropdetect`), arrow-key nudging (Shift = 10 px) and Save frame (`S`, `/snapshot`).
 - **Timeline lanes**: a thumbnail strip and an audio waveform behind the trim bar, requested at the current lane width (ResizeObserver, 300 ms debounce).
 - **Recent exports**: `refreshHistory()` / `renderHistory()` list this session's jobs with copy-path and reveal actions.

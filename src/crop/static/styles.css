@@ -430,6 +430,8 @@ button {
 
 .trim-len-pill {
   margin-left: var(--space-2);
+  border: 0;
+  cursor: pointer;
   padding: var(--space-1) var(--space-2);
   border-radius: var(--md-sys-shape-corner-small);
   background: var(--md-sys-color-surface-container-high);
@@ -438,6 +440,27 @@ button {
   font-size: var(--md-sys-typescale-label-medium-size);
   line-height: var(--md-sys-typescale-label-medium-line-height);
   font-weight: var(--md-sys-typescale-label-medium-weight);
+}
+
+.trim-len-pill:hover {
+  background: color-mix(in srgb, var(--md-sys-color-on-surface) 8%, var(--md-sys-color-surface-container-high));
+}
+
+.trim-len-pill:focus-visible {
+  outline: 2px solid var(--md-sys-color-primary);
+  outline-offset: 2px;
+}
+
+.clip-input {
+  width: 7ch;
+  padding: 0;
+  border: 0;
+  border-bottom: 1px solid var(--md-sys-color-primary);
+  background: transparent;
+  color: var(--md-sys-color-primary);
+  font: inherit;
+  font-family: var(--font-mono);
+  outline: none;
 }
 
 .trim-len-pill strong {
