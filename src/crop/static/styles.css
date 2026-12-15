@@ -959,8 +959,16 @@ details:not([open]) > .section-header .chevron-open {
   gap: var(--space-2);
 }
 
+.size-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  margin-top: var(--space-2);
+}
+
 .size-estimate {
-  margin: var(--space-2) 0 0;
+  margin: 0;
   color: var(--md-sys-color-on-surface-variant);
 }
 

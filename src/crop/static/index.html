@@ -507,7 +507,12 @@
 
           <div class="section-body">
             <pre class="command-box"><code id="ffmpeg-cmd" translate="no">Open a video to preview command…</code></pre>
-            <p id="size-estimate" class="size-estimate md-typescale-body-small" role="status" hidden></p>
+            <div class="size-row">
+              <p id="size-estimate" class="size-estimate md-typescale-body-small" role="status" hidden></p>
+              <md-text-button id="btn-measure" type="button" hidden title="Test-encode a few short samples with these settings to predict the size">
+                Measure
+              </md-text-button>
+            </div>
           </div>
         </details>
 

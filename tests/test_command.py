@@ -531,3 +531,20 @@ def test_suggest_output_path_naming(tmp_path: Path) -> None:
     (tmp_path / "clip_cropped.mp4").touch()
     assert suggest_output_path(tmp_path, "clip", ".webm", cropped=True).name == "clip_cropped.webm"
     assert suggest_output_path(tmp_path, "clip", cropped=True).name == "clip_cropped_2.mp4"
+
+
+def test_estimate_sample_planning_and_extrapolation() -> None:
+    from crop.ffmpeg.command import measured_size_kb, plan_estimate_samples
+
+    # Short footage is encoded whole.
+    assert plan_estimate_samples([], 5.0) == [TrimSpec(0.0, 5.0)]
+    windows = plan_estimate_samples([], 100.0)
+    assert len(windows) == 3 and all(abs((w.end - w.start) - 2.0) < 1e-6 for w in windows)
+    assert windows[0].start < windows[1].start < windows[2].start
+    # Windows stay inside the kept segments.
+    segs = [TrimSpec(10.0, 30.0), TrimSpec(60.0, 90.0)]
+    for w in plan_estimate_samples(segs, 120.0):
+        assert any(s.start <= w.start and w.end <= s.end + 1e-6 for s in segs)
+    # 3 windows of 2 s at 1 MB per 6 s -> 1000 KB per 6 s sampled; a 60 s output is 10x that.
+    assert measured_size_kb([300_000, 300_000, 400_000], plan_estimate_samples([], 100.0), speed=1.0, out_duration=60.0) == 10_000
+    assert measured_size_kb([500_000], [TrimSpec(0, 2)], speed=2.0, out_duration=10.0) == 5_000 * 1 * 1

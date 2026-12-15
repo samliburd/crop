@@ -26,6 +26,7 @@ from crop.ffmpeg.command import (
     TrimSpec,
     EXPORT_PRESETS,
     build_cropdetect_command,
+    build_estimate_command,
     crop_from_percent,
     crop_is_full_frame,
     build_snapshot_command,
@@ -37,7 +38,10 @@ from crop.ffmpeg.command import (
     export_output_duration,
     forced_output_suffix,
     format_commands,
+    measured_size_kb,
     normalize_crop,
+    plan_estimate_samples,
+    resolve_cut,
 )
 from crop.ffmpeg.probe import ProbeError, async_probe_payload, async_probe_video, build_media_report
 from crop.ffmpeg.runner import BatchItem, FFmpegRunner, detect_available_encoders
@@ -350,6 +354,78 @@ def create_app(initial_video: Path | None = None) -> Starlette:
         full = norm == CropSpec(0, 0, meta.display_width & ~1, meta.display_height & ~1)
         return JSONResponse(
             {"crop": {"x": norm.x, "y": norm.y, "w": norm.w, "h": norm.h}, "borders_found": not full}
+        )
+
+    async def measure_estimate(request: Request) -> JSONResponse:
+        """Estimate the output size by test-encoding a few short windows with the real settings."""
+        try:
+            payload = await request.json()
+        except json.JSONDecodeError:
+            return JSONResponse({"error": "Invalid JSON body"}, status_code=400)
+        entry = registry.get(str(payload.get("video_id") or ""))
+        if entry is None:
+            return JSONResponse({"error": "Video not found"}, status_code=404)
+        meta = entry.metadata
+        try:
+            crop, trim, segments, options, output_path = _parse_export_payload(payload, entry)
+            cut = resolve_cut(trim, segments, meta.duration)
+            out_duration = export_output_duration(
+                duration=meta.duration, trim=trim, segments=segments, options=options
+            )
+            if options.output_format in {"webm", "audio"} or (
+                options.output_format == "video" and options.rate_mode == "size"
+            ):
+                # Targets are exact and audio bitrates are fixed: nothing to measure.
+                norm = normalize_crop(crop, meta.display_width, meta.display_height, even_snap=True)
+                est = estimate_output_size_kb(
+                    options, out_duration=out_duration, crop_area_ratio=1.0,
+                    source_kbps=0.0, has_audio=meta.has_audio, crop_size=(norm.w, norm.h),
+                    source_fps=meta.fps,
+                )
+                return JSONResponse(
+                    {"estimated_kb": est[0] if est else None, "estimate_kind": est[1] if est else None}
+                )
+            windows = plan_estimate_samples(cut, meta.duration)
+            suffix = output_path.suffix or ".mp4"
+            tag = uuid.uuid4().hex[:8]
+            temp_paths = [runner.cache_dir / f"estimate_{tag}_{i}{suffix}" for i in range(len(windows))]
+            argvs = [
+                build_estimate_command(
+                    meta.path, out, window,
+                    frame_width=meta.display_width, frame_height=meta.display_height,
+                    duration=meta.duration, has_audio=meta.has_audio, crop=crop,
+                    options=options, source_hdr=meta.hdr,
+                )
+                for window, out in zip(windows, temp_paths, strict=True)
+            ]
+        except ValueError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
+
+        sizes: list[int] = []
+        try:
+            for argv in argvs:
+                code, _out, err = await asyncio.wait_for(runner.run_command(argv), timeout=120)
+                out_file = Path(argv[-1])
+                if code != 0 or not out_file.is_file():
+                    tail = err.decode(errors="replace").strip().splitlines()[-2:]
+                    return JSONResponse(
+                        {"error": "Sample encode failed: " + " ".join(tail)}, status_code=422
+                    )
+                sizes.append(out_file.stat().st_size)
+        except TimeoutError:
+            return JSONResponse({"error": "Sample encode timed out"}, status_code=504)
+        finally:
+            for path in temp_paths:
+                path.unlink(missing_ok=True)
+
+        speed = options.gif_speed if options.output_format == "gif" else options.speed
+        kb = measured_size_kb(sizes, windows, speed=speed, out_duration=out_duration)
+        return JSONResponse(
+            {
+                "estimated_kb": kb,
+                "estimate_kind": "measured",
+                "sampled_seconds": round(sum(w.end - w.start for w in windows), 3),
+            }
         )
 
     async def output_suggestion(request: Request) -> JSONResponse:
@@ -806,6 +882,7 @@ def create_app(initial_video: Path | None = None) -> Starlette:
         Route("/api/videos/{video_id}/snapshot", save_snapshot, methods=["POST"]),
         Route("/api/videos/{video_id}/cropdetect", detect_crop, methods=["POST"]),
         Route("/api/videos/{video_id}/report", media_report, methods=["GET"]),
+        Route("/api/export/estimate", measure_estimate, methods=["POST"]),
         Route("/api/videos/{video_id}/output-suggestion", output_suggestion, methods=["GET"]),
         Route("/api/videos/{video_id}/timeline/{kind}", timeline_image, methods=["GET"]),
         Route("/api/videos/{video_id}/proxy", trigger_proxy, methods=["POST"]),

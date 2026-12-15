@@ -75,6 +75,7 @@ const el = {
   chkFlipH: document.getElementById('chk-flip-h'),
   chkFlipV: document.getElementById('chk-flip-v'),
   sizeEstimate: document.getElementById('size-estimate'),
+  btnMeasure: document.getElementById('btn-measure'),
   btnAddSegment: document.getElementById('btn-add-segment'),
   btnCutOut: document.getElementById('btn-cut-out'),
   btnClearSegments: document.getElementById('btn-clear-segments'),
@@ -131,6 +132,7 @@ const el = {
 
 const state = {
   video: null,
+  measured: null,
   outputAuto: true,
   outputCropped: false,
   outputToken: 0,
@@ -754,15 +756,68 @@ function formatSizeKb(kb) {
   return kb >= 1000 ? `${(kb / 1000).toFixed(1)} MB` : `${Math.max(1, Math.round(kb))} KB`;
 }
 
+// A measured estimate (sample encodes) is only valid for the settings it was taken with: it is
+// keyed on the export payload minus the output path/overwrite, and drops out when that changes.
+function estimateKey() {
+  const { output_path: _path, overwrite: _over, ...rest } = buildExportPayload();
+  return JSON.stringify(rest);
+}
+
+let lastFormulaEstimate = { kb: null, kind: null };
+
 function renderSizeEstimate(kb, kind) {
+  lastFormulaEstimate = { kb, kind };
   if (kb == null) {
     el.sizeEstimate.hidden = true;
+    el.btnMeasure.hidden = true;
     return;
   }
   el.sizeEstimate.hidden = false;
-  el.sizeEstimate.textContent =
-    kind === 'target' ? `Target size: ${formatSizeKb(kb)}` : `Estimated size: ~${formatSizeKb(kb)} (rough guess)`;
+  const measured = state.measured && state.measured.key === estimateKey() ? state.measured : null;
+  el.btnMeasure.hidden = kind === 'target' || el.selectFormat.value === 'audio';
+  if (kind === 'target') {
+    el.sizeEstimate.textContent = `Target size: ${formatSizeKb(kb)}`;
+  } else if (measured) {
+    el.sizeEstimate.textContent = `Estimated size: ~${formatSizeKb(measured.kb)} (measured from ${measured.seconds.toFixed(0)} s of samples)`;
+    el.btnMeasure.textContent = 'Re-measure';
+  } else {
+    el.sizeEstimate.textContent = `Estimated size: ~${formatSizeKb(kb)} (rough guess)`;
+    el.btnMeasure.textContent = 'Measure';
+  }
 }
+
+async function measureEstimate() {
+  if (!state.video || el.btnMeasure.disabled) return;
+  const key = estimateKey();
+  const original = el.btnMeasure.textContent;
+  let failure = '';
+  el.btnMeasure.disabled = true;
+  el.btnMeasure.textContent = 'Measuring…';
+  el.sizeEstimate.textContent = 'Measuring with short sample encodes…';
+  try {
+    const resp = await fetch('/api/export/estimate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(buildExportPayload()),
+    });
+    const data = await resp.json();
+    if (!resp.ok) throw new Error(data.error || 'Could not measure the size');
+    if (data.estimate_kind === 'measured') {
+      state.measured = { key, kb: data.estimated_kb, seconds: data.sampled_seconds };
+    }
+  } catch (err) {
+    state.measured = null;
+    failure = err.message;
+    announce(err.message);
+  } finally {
+    el.btnMeasure.disabled = false;
+    el.btnMeasure.textContent = original;
+    renderSizeEstimate(lastFormulaEstimate.kb, lastFormulaEstimate.kind);
+    if (failure) el.sizeEstimate.textContent = failure;
+  }
+}
+
+el.btnMeasure.addEventListener('click', measureEstimate);
 
 function extFor(format) {
   return format === 'audio' ? `.${el.selectAudioFormat.value}` : (FORMAT_EXT[format] ?? '.mp4');

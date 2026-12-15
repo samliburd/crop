@@ -451,3 +451,18 @@ def test_api_batch_cancel_skips_queued_items(sample_video: Path, tmp_path: Path)
         assert "cancelled" in statuses and statuses.count("completed") < 4
         # Output names within one batch never collide.
         assert len({job["output_path"] for job in snap["jobs"]}) == 4
+
+
+def test_api_measured_estimate(sample_video: Path, tmp_path: Path) -> None:
+    app = create_app(initial_video=sample_video)
+    with TestClient(app) as client:
+        video_id = client.get("/api/videos/current").json()["video"]["video_id"]
+        base = {"video_id": video_id, "output_path": str(tmp_path / "e.mp4")}
+        # A short clip is encoded whole, so the measured size tracks the real export size.
+        measured = client.post("/api/export/estimate", json={**base, "crf": 28}).json()
+        assert measured["estimate_kind"] == "measured" and measured["estimated_kb"] > 0
+        better = client.post("/api/export/estimate", json={**base, "crf": 40}).json()
+        assert better["estimated_kb"] < measured["estimated_kb"]
+        target = client.post("/api/export/estimate", json={**base, "rate_mode": "size", "video_target_kb": 700}).json()
+        assert (target["estimated_kb"], target["estimate_kind"]) == (700, "target")
+        assert client.post("/api/export/estimate", json={**base, "rotate": 45}).status_code == 400

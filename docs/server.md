@@ -90,6 +90,7 @@ sequenceDiagram
 | `GET /api/presets` | None | `200` `{ presets }` from `EXPORT_PRESETS`. |
 | `POST /api/videos/{video_id}/snapshot` | Export payload (crop) + `t` | Writes a cropped PNG next to the source (unique `_frame_<n>` name) and returns `{ output_path }`. |
 | `GET /api/videos/{video_id}/report` | None | MediaInfo-style sections (`General`, `Video`, `Audio`, `Text`, `Other`, `Menu`) from a fresh `ffprobe -show_format -show_streams -show_chapters`, built by the pure `build_media_report()`. Uploads show only their filename. |
+| `POST /api/export/estimate` | Same body as `/api/export/command` | Runs the sample encodes sequentially into temp files in the cache dir (always deleted), 120 s timeout each. Returns `{ estimated_kb, estimate_kind: "measured", sampled_seconds }`, or the exact target / fixed audio figure with `target` / `estimate` for modes that need no measuring. `422` if a sample encode fails. |
 | `GET /api/videos/{video_id}/output-suggestion` | Query `cropped=0|1`, `ext` | `{ output_path }`: collision-free default name for a cropped or uncropped export. |
 | `POST /api/videos/{video_id}/cropdetect` | None | Runs `cropdetect`; returns `{ crop }` or `{ crop: null }` when no borders are found. |
 | `GET /api/videos/{video_id}/timeline/thumbnails` | Query `tiles`, `aspect` | `image/jpeg` thumbnail strip (height `THUMB_HEIGHT = 36`), cached in `cache_dir`. |

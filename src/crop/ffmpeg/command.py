@@ -7,7 +7,7 @@ import os
 import re
 import shlex
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Literal
 
@@ -888,6 +888,79 @@ def estimate_output_size_kb(
     if has_audio and opts.audio_mode != "mute":
         audio_kbps = 128 if opts.audio_mode == "aac" else 192
     return round((video_kbps + audio_kbps) * out_duration / 8), "estimate"
+
+
+# --------------------------------------------------------------------------------------
+# Measured size estimate (sample encodes)
+# --------------------------------------------------------------------------------------
+
+ESTIMATE_SAMPLES = 3
+ESTIMATE_SAMPLE_SECONDS = 2.0
+
+
+def plan_estimate_samples(
+    cut: Sequence[TrimSpec],
+    duration: float,
+    *,
+    samples: int = ESTIMATE_SAMPLES,
+    length: float = ESTIMATE_SAMPLE_SECONDS,
+) -> list[TrimSpec]:
+    """Source windows to test-encode, spread across the kept footage.
+
+    Short clips are encoded whole (the "estimate" is then the real size). Otherwise `samples`
+    windows of `length` seconds are centred at 15/50/85 % of the kept time, mapped onto the
+    kept segments and clipped to the segment that contains them.
+    """
+    spans = list(cut) if cut else [TrimSpec(0.0, float(duration))]
+    total = sum(sp.end - sp.start for sp in spans)
+    if total <= samples * length * 1.2:
+        return spans
+    windows: list[TrimSpec] = []
+    for i in range(samples):
+        frac = (0.15, 0.5, 0.85)[i] if samples == 3 else (i + 0.5) / samples
+        pos = min(max(0.0, frac * total - length / 2), total - length)
+        for sp in spans:
+            span_len = sp.end - sp.start
+            if pos < span_len or sp is spans[-1]:
+                start = sp.start + min(pos, max(0.0, span_len - 0.05))
+                end = min(start + length, sp.end)
+                if end - start >= 0.05:
+                    windows.append(TrimSpec(round(start, 3), round(end, 3)))
+                break
+            pos -= span_len
+    return windows
+
+
+def build_estimate_command(
+    source: Path,
+    output: Path,
+    window: TrimSpec,
+    *,
+    frame_width: int,
+    frame_height: int,
+    duration: float,
+    has_audio: bool,
+    crop: CropSpec,
+    options: ExportOptions,
+    source_hdr: bool = False,
+) -> list[str]:
+    """Single-pass argv that encodes one sample `window` with the user's real settings (pure)."""
+    return build_export_command(
+        source, output,
+        frame_width=frame_width, frame_height=frame_height, duration=duration,
+        has_audio=has_audio, crop=crop, trim=window,
+        options=replace(options, overwrite=True), source_hdr=source_hdr,
+    )
+
+
+def measured_size_kb(
+    sizes_bytes: Sequence[int], windows: Sequence[TrimSpec], *, speed: float, out_duration: float
+) -> int:
+    """Extrapolate sample file sizes to the whole output: bytes per output-second x duration."""
+    sampled_seconds = sum((w.end - w.start) for w in windows) / max(speed, 1e-6)
+    if sampled_seconds <= 0:
+        raise ValueError("No sample footage to measure.")
+    return round(sum(sizes_bytes) / sampled_seconds * out_duration / 1000)
 
 
 # --------------------------------------------------------------------------------------
