@@ -38,7 +38,7 @@ from crop.ffmpeg.command import (
     format_commands,
     normalize_crop,
 )
-from crop.ffmpeg.probe import ProbeError, async_probe_video
+from crop.ffmpeg.probe import ProbeError, async_probe_payload, async_probe_video, build_media_report
 from crop.ffmpeg.runner import BatchItem, FFmpegRunner, detect_available_encoders
 from crop.registry import VideoEntry, VideoRegistry, sanitize_filename
 
@@ -182,6 +182,8 @@ def _parse_options(payload: dict[str, Any]) -> ExportOptions:
         rotate=int(payload.get("rotate", 0)),
         flip_h=bool(payload.get("flip_h", False)),
         flip_v=bool(payload.get("flip_v", False)),
+        web_safe=bool(payload.get("web_safe", True)),
+        tonemap=bool(payload.get("tonemap", True)),
         rate_mode=str(payload.get("rate_mode", "crf")),
         video_target_kb=int(payload.get("video_target_kb", 8000)),
         audio_format=str(payload.get("audio_format", "mp3")),
@@ -343,6 +345,20 @@ def create_app(initial_video: Path | None = None) -> Starlette:
             {"crop": {"x": norm.x, "y": norm.y, "w": norm.w, "h": norm.h}, "borders_found": not full}
         )
 
+    async def media_report(request: Request) -> JSONResponse:
+        """MediaInfo-style detail sections for the info dialog's advanced view."""
+        entry = registry.get(request.path_params["video_id"])
+        if entry is None:
+            return JSONResponse({"error": "Video not found"}, status_code=404)
+        meta = entry.metadata
+        try:
+            payload = await async_probe_payload(meta.path)
+        except ProbeError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=422)
+        # Uploads never expose their temp path: show the bare filename instead.
+        name = str(meta.path) if entry.source_kind == "local" else meta.filename
+        return JSONResponse({"sections": build_media_report(payload, name, meta.size_bytes)})
+
     async def timeline_image(request: Request) -> Response:
         """Serve the cached thumbnail strip (`kind=thumbnails`) or audio waveform (`kind=waveform`)."""
         entry = registry.get(request.path_params["video_id"])
@@ -422,7 +438,7 @@ def create_app(initial_video: Path | None = None) -> Starlette:
                     meta.path, output,
                     frame_width=meta.display_width, frame_height=meta.display_height,
                     duration=meta.duration, has_audio=meta.has_audio, crop=crop,
-                    options=options, include_progress=True, passlog_prefix=str(passlog_prefix),
+                    options=options, include_progress=True, source_hdr=meta.hdr, passlog_prefix=str(passlog_prefix),
                 )
             except (ProbeError, ValueError) as exc:
                 items.append(_failed_batch_job(path, str(exc)))
@@ -624,6 +640,7 @@ def create_app(initial_video: Path | None = None) -> Starlette:
                 segments=segments,
                 options=options,
                 include_progress=False,
+                source_hdr=meta.hdr,
             )
         except ValueError as exc:
             return JSONResponse({"error": str(exc)}, status_code=400)
@@ -693,6 +710,7 @@ def create_app(initial_video: Path | None = None) -> Starlette:
                 options=options,
                 include_progress=True,
                 passlog_prefix=str(passlog_prefix),
+                source_hdr=meta.hdr,
             )
         except ValueError as exc:
             return JSONResponse({"error": str(exc)}, status_code=400)
@@ -762,6 +780,7 @@ def create_app(initial_video: Path | None = None) -> Starlette:
         Route("/api/videos/{video_id}/frame", get_frame, methods=["GET"]),
         Route("/api/videos/{video_id}/snapshot", save_snapshot, methods=["POST"]),
         Route("/api/videos/{video_id}/cropdetect", detect_crop, methods=["POST"]),
+        Route("/api/videos/{video_id}/report", media_report, methods=["GET"]),
         Route("/api/videos/{video_id}/timeline/{kind}", timeline_image, methods=["GET"]),
         Route("/api/videos/{video_id}/proxy", trigger_proxy, methods=["POST"]),
         Route("/api/videos/{video_id}/proxy", proxy_endpoint, methods=["GET"]),

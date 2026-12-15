@@ -130,6 +130,8 @@ class ExportOptions:
     rate_mode: str = "crf"  # "crf" | "size" (two-pass target size, libx264 only)
     video_target_kb: int = 8000
     audio_format: str = "mp3"  # for output_format == "audio"
+    web_safe: bool = True  # strip metadata/chapters/subs and add platform-friendly flags (video, WebM)
+    tonemap: bool = True  # tone-map HDR sources to SDR BT.709 (video, WebM)
 
     def __post_init__(self) -> None:
         if self.encoder not in VALID_ENCODERS:
@@ -327,9 +329,26 @@ def _scale_filter(max_dimension: int) -> str:
     return f"scale='if(gte(iw,ih),min({d},iw),-2)':'if(gte(iw,ih),-2,min({d},ih))'"
 
 
-def build_video_chain(crop: CropSpec, opts: ExportOptions) -> str:
-    """Comma-joined video filters for MP4/WebM: crop, orientation, scale, speed, fps."""
-    stages = [f"crop={crop.w}:{crop.h}:{crop.x}:{crop.y}", *_orientation_filters(opts)]
+# HDR (PQ/HLG, BT.2020) to SDR BT.709: linearise, tone-map in float RGB with Hable, then
+# re-tag as limited-range BT.709 and drop the HDR mastering side data. Needs ffmpeg's zscale (libzimg).
+HDR_TONEMAP_FILTERS = (
+    "zscale=t=linear:npl=100",
+    "format=gbrpf32le",
+    "zscale=p=bt709",
+    "tonemap=tonemap=hable:desat=0",
+    "zscale=t=bt709:m=bt709:r=tv",
+    "format=yuv420p",
+    "sidedata=mode=delete",
+)
+SDR_COLOR_ARGS = ("-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv")
+
+
+def build_video_chain(crop: CropSpec, opts: ExportOptions, *, hdr: bool = False) -> str:
+    """Comma-joined video filters for MP4/WebM: crop, [tone-map], orientation, scale, speed, fps."""
+    stages = [f"crop={crop.w}:{crop.h}:{crop.x}:{crop.y}"]
+    if hdr:
+        stages.extend(HDR_TONEMAP_FILTERS)
+    stages.extend(_orientation_filters(opts))
     if opts.max_dimension > 0:
         stages.append(_scale_filter(opts.max_dimension))
     if opts.speed != 1.0:
@@ -468,6 +487,7 @@ class _Context:
     out_duration: float  # output seconds (after speed)
     keep_audio: bool
     achain: str
+    hdr: bool = False  # tone-map to SDR in the video chain
 
 
 def _context(
@@ -480,6 +500,7 @@ def _context(
     trim: TrimSpec | None,
     segments: Sequence[TrimSpec] | None,
     opts: ExportOptions,
+    source_hdr: bool = False,
 ) -> _Context:
     norm_crop = normalize_crop(crop, frame_width, frame_height, even_snap=True)
     cut = resolve_cut(trim, segments, duration)
@@ -493,7 +514,37 @@ def _context(
         out_duration=clip / speed,
         keep_audio=has_audio and opts.audio_mode != "mute" and not is_gif,
         achain="" if is_gif else build_audio_chain(opts.speed),
+        hdr=source_hdr and opts.tonemap and opts.output_format in {"video", "webm"},
     )
+
+
+def _web_output_args(opts: ExportOptions, ctx: _Context) -> list[str]:
+    """Output flags that keep uploads accepted by Discord, X, WhatsApp and friends.
+
+    Drops global/stream metadata, chapters, subtitle and data streams (mov_text subs and odd
+    metadata atoms are a common rejection cause) and the encoder's identifying tags, and tags
+    tone-mapped output as BT.709.
+    """
+    if not opts.web_safe and not ctx.hdr:
+        return []
+    args: list[str] = []
+    if opts.web_safe:
+        args.extend(["-map_metadata", "-1", "-map_chapters", "-1", "-sn", "-dn"])
+        args.extend(["-fflags", "+bitexact", "-flags:v", "+bitexact", "-flags:a", "+bitexact"])
+        args.extend(["-max_muxing_queue_size", "1024"])
+        if opts.output_format == "video" and opts.encoder in {"libx264", "h264_videotoolbox"}:
+            args.extend(["-profile:v", "high"])
+    if ctx.hdr:
+        args.extend(SDR_COLOR_ARGS)
+    return args
+
+
+def _aac_args(opts: ExportOptions, bitrate_kbps: int) -> list[str]:
+    """AAC re-encode args; web-safe output is stereo 48 kHz, which every platform accepts."""
+    args = ["-c:a", "aac", "-b:a", f"{bitrate_kbps}k"]
+    if opts.web_safe:
+        args.extend(["-ac", "2", "-ar", "48000"])
+    return args
 
 
 def _video_codec_args(opts: ExportOptions) -> list[str]:
@@ -523,6 +574,7 @@ def build_export_command(
     options: ExportOptions | None = None,
     include_progress: bool = False,
     segments: Sequence[TrimSpec] | None = None,
+    source_hdr: bool = False,
 ) -> list[str]:
     """Build the ffmpeg argv list for a single-pass export (video, GIF or audio-only).
 
@@ -538,6 +590,7 @@ def build_export_command(
         options: Encoding, audio, and snapping options.
         include_progress: Whether to include `-progress pipe:1 -nostats` for job tracking.
         segments: Optional keep-segments (two or more are concatenated); overrides `trim`.
+        source_hdr: Whether the source is HDR (PQ/HLG); tone-mapped to SDR unless disabled.
 
     Returns:
         Full `ffmpeg` argument list suitable for `subprocess` execution and `shlex.join`.
@@ -549,6 +602,7 @@ def build_export_command(
     ctx = _context(
         frame_width=frame_width, frame_height=frame_height, duration=duration,
         has_audio=has_audio, crop=crop, trim=trim, segments=segments, opts=opts,
+        source_hdr=source_hdr,
     )
     cmd = _head("-y" if opts.overwrite else "-n", include_progress)
 
@@ -584,11 +638,12 @@ def build_export_command(
 
     cmd.extend(
         _input_and_filter_args(
-            source, ctx.cut, ctx.clip_duration, build_video_chain(ctx.crop, opts), ctx.achain,
+            source, ctx.cut, ctx.clip_duration, build_video_chain(ctx.crop, opts, hdr=ctx.hdr), ctx.achain,
             want_video=True, keep_audio=ctx.keep_audio, input_side_t=opts.speed != 1.0,
         )
     )
     cmd.extend(_video_codec_args(opts))
+    cmd.extend(_web_output_args(opts, ctx))
 
     if not ctx.keep_audio:
         cmd.append("-an")
@@ -596,7 +651,7 @@ def build_export_command(
         cmd.extend(["-c:a", "copy"])
     else:
         # Filters (speed, concat) force a re-encode even when "copy" was requested.
-        cmd.extend(["-c:a", "aac", "-b:a", "192k"])
+        cmd.extend(_aac_args(opts, 192))
 
     if output.suffix.lower() in {".mp4", ".mov", ".m4v"}:
         cmd.extend(["-movflags", "+faststart"])
@@ -658,20 +713,22 @@ def build_webm_commands(
     include_progress: bool = False,
     passlog_prefix: str = "ffmpeg2pass",
     segments: Sequence[TrimSpec] | None = None,
+    source_hdr: bool = False,
 ) -> list[list[str]]:
     """Build the two ffmpeg argv lists for a two-pass VP9/Opus WebM export (pure)."""
     opts = options or ExportOptions(output_format="webm")
     ctx = _context(
         frame_width=frame_width, frame_height=frame_height, duration=duration,
         has_audio=has_audio, crop=crop, trim=trim, segments=segments, opts=opts,
+        source_hdr=source_hdr,
     )
     video_kbps = calculate_webm_video_bitrate(ctx.out_duration, opts.webm_target_kb, ctx.keep_audio)
-    codec_args = ["-c:v", "libvpx-vp9", "-b:v", f"{video_kbps}k", "-row-mt", "1", "-pix_fmt", "yuv420p"]
+    codec_args = ["-c:v", "libvpx-vp9", "-b:v", f"{video_kbps}k", "-row-mt", "1", "-pix_fmt", "yuv420p", *_web_output_args(opts, ctx)]
     # WebM cannot carry AAC, so "copy" and "aac" both mean Opus here.
     audio_args = ["-c:a", "libopus", "-b:a", f"{WEBM_AUDIO_KBPS}k"]
     return _two_pass_commands(
         source, output, ctx, opts,
-        vchain=build_video_chain(ctx.crop, opts), codec_args=codec_args, audio_args=audio_args,
+        vchain=build_video_chain(ctx.crop, opts, hdr=ctx.hdr), codec_args=codec_args, audio_args=audio_args,
         include_progress=include_progress, passlog_prefix=passlog_prefix,
     )
 
@@ -690,23 +747,26 @@ def build_x264_size_commands(
     include_progress: bool = False,
     passlog_prefix: str = "ffmpeg2pass",
     segments: Sequence[TrimSpec] | None = None,
+    source_hdr: bool = False,
 ) -> list[list[str]]:
     """Build the two argv lists for a target-size, two-pass libx264/AAC MP4 export (pure)."""
     opts = options or ExportOptions(rate_mode="size")
     ctx = _context(
         frame_width=frame_width, frame_height=frame_height, duration=duration,
         has_audio=has_audio, crop=crop, trim=trim, segments=segments, opts=opts,
+        source_hdr=source_hdr,
     )
     video_kbps = calculate_video_bitrate(
         ctx.out_duration, opts.video_target_kb, ctx.keep_audio, SIZE_MODE_AAC_KBPS
     )
     codec_args = [
         "-c:v", "libx264", "-b:v", f"{video_kbps}k", "-preset", opts.preset, "-pix_fmt", "yuv420p",
+        *_web_output_args(opts, ctx),
     ]
-    audio_args = ["-c:a", "aac", "-b:a", f"{SIZE_MODE_AAC_KBPS}k"]
+    audio_args = _aac_args(opts, SIZE_MODE_AAC_KBPS)
     return _two_pass_commands(
         source, output, ctx, opts,
-        vchain=build_video_chain(ctx.crop, opts), codec_args=codec_args, audio_args=audio_args,
+        vchain=build_video_chain(ctx.crop, opts, hdr=ctx.hdr), codec_args=codec_args, audio_args=audio_args,
         include_progress=include_progress, passlog_prefix=passlog_prefix,
     )
 
@@ -725,12 +785,14 @@ def build_export_commands(
     include_progress: bool = False,
     passlog_prefix: str = "ffmpeg2pass",
     segments: Sequence[TrimSpec] | None = None,
+    source_hdr: bool = False,
 ) -> list[list[str]]:
     """Return every ffmpeg invocation needed for the export, in run order (1 or 2 argv lists)."""
     kwargs: dict[str, Any] = {
         "frame_width": frame_width, "frame_height": frame_height, "duration": duration,
         "has_audio": has_audio, "crop": crop, "trim": trim, "options": options,
         "include_progress": include_progress, "segments": segments,
+        "source_hdr": source_hdr,
     }
     if options is not None and options.output_format == "webm":
         return build_webm_commands(source, output, passlog_prefix=passlog_prefix, **kwargs)

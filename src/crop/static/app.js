@@ -65,6 +65,12 @@ const el = {
   inputSpeed: document.getElementById('input-speed'),
   inputFps: document.getElementById('input-fps'),
   orientOptions: document.getElementById('orient-options'),
+  compatOptions: document.getElementById('compat-options'),
+  tonemapRow: document.getElementById('tonemap-row'),
+  chkWebSafe: document.getElementById('chk-web-safe'),
+  chkTonemap: document.getElementById('chk-tonemap'),
+  infoAdvanced: document.getElementById('info-advanced'),
+  btnInfoMore: document.getElementById('btn-info-more'),
   selectRotate: document.getElementById('select-rotate'),
   chkFlipH: document.getElementById('chk-flip-h'),
   chkFlipV: document.getElementById('chk-flip-v'),
@@ -365,6 +371,7 @@ function loadVideoEntry(entry) {
   clearInterval(state.proxyPollTimer);
   state.proxyPollTimer = null;
   state.video = entry;
+  el.tonemapRow.hidden = !entry.metadata.hdr;
   state.usingProxy = false;
   state.usingFrameFallback = false;
   state.lastExportedPath = null;
@@ -453,6 +460,8 @@ function buildOptionsPayload() {
     rotate: Number(el.selectRotate.value) || 0,
     flip_h: el.chkFlipH.checked,
     flip_v: el.chkFlipV.checked,
+    web_safe: el.chkWebSafe.checked,
+    tonemap: el.chkTonemap.checked,
   };
 }
 
@@ -577,6 +586,7 @@ function renderVideoInfo(entry) {
   rows.push(
     ['Frame rate', `${m.fps.toFixed(2)} fps`],
     ['Video codec', `${m.video_codec} (${m.pix_fmt})`],
+    ...(m.hdr ? [['Dynamic range', `HDR (${m.color_transfer || m.color_primaries})`]] : []),
     ['Audio', m.has_audio ? (m.audio_codec || 'Yes') : 'None'],
     ['Browser playback', m.browser_playable ? 'Direct' : 'Preview proxy (export uses the original)'],
   );
@@ -591,9 +601,61 @@ function renderVideoInfo(entry) {
   );
 }
 
+function setInfoExpanded(expanded) {
+  const form = document.getElementById('info-dialog-form');
+  form.toggleAttribute('data-expanded', expanded);
+  el.infoAdvanced.hidden = !expanded;
+  el.btnInfoMore.textContent = expanded ? 'Show less' : 'Show more';
+  el.btnInfoMore.setAttribute('aria-expanded', String(expanded));
+}
+
+async function renderAdvancedInfo() {
+  const note = (text) => {
+    const p = document.createElement('p');
+    p.className = 'info-note md-typescale-body-medium';
+    p.textContent = text;
+    el.infoAdvanced.replaceChildren(p);
+  };
+  note('Reading stream details…');
+  const videoId = state.video.video_id;
+  try {
+    const resp = await fetch(`/api/videos/${videoId}/report`);
+    const data = await resp.json();
+    if (!resp.ok) throw new Error(data.error || 'Could not read stream details');
+    if (state.video?.video_id !== videoId) return;
+    el.infoAdvanced.replaceChildren(
+      ...data.sections.map(({ title, rows }) => {
+        const section = document.createElement('section');
+        const heading = document.createElement('h3');
+        heading.textContent = title;
+        const list = document.createElement('dl');
+        list.className = 'info-list';
+        for (const [term, value] of rows) {
+          const dt = document.createElement('dt');
+          dt.textContent = term;
+          const dd = document.createElement('dd');
+          dd.textContent = value;
+          list.append(dt, dd);
+        }
+        section.append(heading, list);
+        return section;
+      }),
+    );
+  } catch (err) {
+    note(err.message);
+  }
+}
+
+el.btnInfoMore.addEventListener('click', () => {
+  const expanded = el.infoAdvanced.hidden;
+  setInfoExpanded(expanded);
+  if (expanded) renderAdvancedInfo();
+});
+
 el.btnInfo.addEventListener('click', () => {
   if (!state.video) return;
   renderVideoInfo(state.video);
+  setInfoExpanded(false);
   el.infoDialog.show();
 });
 
@@ -675,6 +737,8 @@ function syncFormatUI({ rewriteExtension = true } = {}) {
   el.audioOptions.hidden = format !== 'audio';
   el.transformOptions.hidden = format !== 'video' && format !== 'webm';
   el.orientOptions.hidden = format === 'audio';
+  el.compatOptions.hidden = format !== 'video' && format !== 'webm';
+  el.tonemapRow.hidden = !state.video?.metadata.hdr;
   el.btnExportLabel.textContent = FORMAT_LABEL[format] ?? FORMAT_LABEL.video;
 
   // Target-size MP4 is two-pass libx264 only; hardware encoders fall back to CRF.
@@ -707,6 +771,8 @@ for (const control of [
   el.selectRotate,
   el.chkFlipH,
   el.chkFlipV,
+  el.chkWebSafe,
+  el.chkTonemap,
   el.inputOutput,
   el.chkOverwrite,
   el.inputGifDim,

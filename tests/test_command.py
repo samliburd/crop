@@ -438,3 +438,62 @@ def test_crop_from_percent() -> None:
 
     assert crop_from_percent({"x": 10, "y": 25, "w": 50, "h": 50}, 1000, 400) == CropSpec(100, 100, 500, 200)
     assert crop_from_percent({}, 640, 360) == CropSpec(0, 0, 640, 360)
+
+
+# --- web-safe output and HDR tone-mapping ----------------------------------------------
+
+def test_web_safe_flags_and_hdr_tonemap() -> None:
+    from crop.ffmpeg.command import HDR_TONEMAP_FILTERS, build_export_commands
+
+    kw = dict(frame_width=1920, frame_height=1080, duration=10.0, has_audio=True, crop=CropSpec(0, 0, 1920, 1080))
+    cmd = build_export_command(Path("in.mp4"), Path("out.mp4"), **kw)
+    for flag, value in (("-map_metadata", "-1"), ("-map_chapters", "-1")):
+        assert cmd[cmd.index(flag) + 1] == value
+    assert "-sn" in cmd and "-dn" in cmd and "-colorspace" not in cmd
+    assert "zscale" not in cmd[cmd.index("-vf") + 1]
+
+    hdr = build_export_command(Path("in.mp4"), Path("out.mp4"), source_hdr=True, **kw)
+    vf = hdr[hdr.index("-vf") + 1]
+    assert vf.startswith("crop=1920:1080:0:0," + ",".join(HDR_TONEMAP_FILTERS))
+    assert hdr[hdr.index("-color_trc") + 1] == "bt709" and hdr[hdr.index("-color_range") + 1] == "tv"
+
+    off = build_export_command(
+        Path("in.mp4"), Path("out.mp4"), source_hdr=True,
+        options=ExportOptions(web_safe=False, tonemap=False), **kw,
+    )
+    assert "-map_metadata" not in off and "zscale" not in " ".join(off)
+
+    gif = build_export_command(Path("in.mp4"), Path("o.gif"), source_hdr=True, options=ExportOptions(output_format="gif"), **kw)
+    assert "zscale" not in " ".join(gif) and "-map_metadata" not in gif
+
+    passes = build_export_commands(
+        Path("in.mp4"), Path("o.webm"), source_hdr=True, options=ExportOptions(output_format="webm"), **kw
+    )
+    assert all("zscale" in " ".join(p) and "-map_metadata" in p for p in passes)
+
+
+def test_media_report_sections() -> None:
+    from crop.ffmpeg.probe import build_media_report, is_hdr_stream
+
+    payload = {
+        "format": {"format_long_name": "QuickTime / MOV", "format_name": "mov,mp4", "duration": "21.063",
+                   "size": "19293798", "bit_rate": "7340000", "tags": {"encoder": "Lavf63"}},
+        "streams": [
+            {"index": 0, "codec_type": "video", "codec_name": "h264", "codec_long_name": "H.264", "profile": "High",
+             "level": 40, "width": 1920, "height": 1080, "pix_fmt": "yuv420p", "avg_frame_rate": "24000/1001",
+             "r_frame_rate": "24000/1001", "bit_rate": "7206000", "color_transfer": "smpte2084"},
+            {"index": 1, "codec_type": "audio", "codec_name": "aac", "channels": 2, "sample_rate": "48000",
+             "bit_rate": "128000"},
+        ],
+        "chapters": [{}, {}],
+    }
+    sections = build_media_report(payload, "clip.mp4", 19293798)
+    assert [s["title"] for s in sections] == ["General", "Video", "Audio", "Menu"]
+    general = dict(sections[0]["rows"])
+    assert general["Duration"] == "21 s 63 ms" and general["Overall bit rate"] == "7 340 kb/s"
+    video = dict(sections[1]["rows"])
+    assert video["Format profile"] == "High@L4" and video["Width"] == "1 920 pixels"
+    assert video["Frame rate"] == "23.976 (24000/1001) FPS" and video["Chroma subsampling"] == "4:2:0"
+    assert "HDR" in video
+    assert is_hdr_stream({"color_transfer": "arib-std-b67"})
+    assert not is_hdr_stream({"color_transfer": "bt709", "color_primaries": "bt709"})

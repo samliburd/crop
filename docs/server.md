@@ -89,6 +89,7 @@ sequenceDiagram
 | `POST /api/export/{job_id}/cancel` | Path `job_id` | Terminates active `ffmpeg` job and returns updated `ExportJob` snapshot (`404` if unknown). |
 | `GET /api/presets` | None | `200` `{ presets }` from `EXPORT_PRESETS`. |
 | `POST /api/videos/{video_id}/snapshot` | Export payload (crop) + `t` | Writes a cropped PNG next to the source (unique `_frame_<n>` name) and returns `{ output_path }`. |
+| `GET /api/videos/{video_id}/report` | None | MediaInfo-style sections (`General`, `Video`, `Audio`, `Text`, `Other`, `Menu`) from a fresh `ffprobe -show_format -show_streams -show_chapters`, built by the pure `build_media_report()`. Uploads show only their filename. |
 | `POST /api/videos/{video_id}/cropdetect` | None | Runs `cropdetect`; returns `{ crop }` or `{ crop: null }` when no borders are found. |
 | `GET /api/videos/{video_id}/timeline/thumbnails` | Query `tiles`, `aspect` | `image/jpeg` thumbnail strip (height `THUMB_HEIGHT = 36`), cached in `cache_dir`. |
 | `GET /api/videos/{video_id}/timeline/waveform` | Query `w` | `image/png` waveform, cached in `cache_dir`; `404` when the video has no audio. |

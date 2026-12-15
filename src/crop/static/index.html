@@ -449,6 +449,17 @@
                 </div>
               </div>
 
+              <div id="compat-options" class="form-stack">
+                <label class="checkbox-row" title="Remove metadata, chapters, subtitle and data streams, and add platform-friendly flags (stereo 48 kHz AAC, High profile)">
+                  <md-checkbox id="chk-web-safe" touch-target="wrapper" checked></md-checkbox>
+                  <span>Web-safe output (strip metadata, chapters, subs)</span>
+                </label>
+                <label id="tonemap-row" class="checkbox-row" title="HDR source detected: convert to SDR BT.709 so colours are not washed out" hidden>
+                  <md-checkbox id="chk-tonemap" touch-target="wrapper" checked></md-checkbox>
+                  <span>Tone-map HDR to SDR</span>
+                </label>
+              </div>
+
               <md-outlined-text-field
                 id="input-output"
                 class="output-textarea"
@@ -546,8 +557,11 @@
     <div slot="headline" id="info-dialog-title">Video info</div>
     <form slot="content" id="info-dialog-form" method="dialog">
       <dl id="info-list" class="info-list"></dl>
+      <div id="info-advanced" class="info-advanced" hidden></div>
     </form>
     <div slot="actions">
+      <md-text-button id="btn-info-more" type="button" aria-expanded="false">Show more</md-text-button>
+      <span class="actions-spacer"></span>
       <md-text-button form="info-dialog-form" value="close">Close</md-text-button>
     </div>
   </md-dialog>
