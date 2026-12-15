@@ -304,13 +304,16 @@
 
         <md-divider></md-divider>
 
-        <details open class="panel-section">
+        <details open class="panel-section" id="export-settings">
           <summary class="section-header">
             <span class="section-title-group">
               <md-icon class="chevron chevron-open" aria-hidden="true">keyboard_arrow_down</md-icon>
               <md-icon class="chevron chevron-closed" aria-hidden="true">keyboard_arrow_right</md-icon>
               <h2 class="md-typescale-title-medium">Export Settings</h2>
             </span>
+            <md-text-button id="btn-reset-export" class="section-action" type="button" title="Restore the export settings to their defaults (keeps the output path and overwrite choice)">
+              Reset
+            </md-text-button>
           </summary>
 
           <div class="section-body">

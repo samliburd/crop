@@ -1183,6 +1183,39 @@ el.inputOutput.addEventListener('keydown', (event) => {
   }
 });
 
+// Export settings reset: the defaults are whatever the markup ships with, captured once at startup.
+const EXPORT_KEEP_IDS = new Set(['input-output', 'chk-overwrite', 'btn-reset-export']);
+const exportControls = [
+  ...document.querySelectorAll(
+    '#export-settings md-outlined-select[id], #export-settings md-outlined-text-field[id], #export-settings md-slider[id], #export-settings md-checkbox[id]',
+  ),
+].filter((control) => !EXPORT_KEEP_IDS.has(control.id));
+const exportDefaults = new Map(
+  exportControls.map((control) => [
+    control,
+    control.localName === 'md-checkbox' ? control.hasAttribute('checked') : control.getAttribute('value') ?? '',
+  ]),
+);
+
+function resetExportSettings() {
+  state.applyingPreset = true;
+  try {
+    for (const [control, value] of exportDefaults) {
+      if (control.localName === 'md-checkbox') control.checked = value;
+      else control.value = String(value);
+    }
+    el.crfValue.textContent = String(el.inputCrf.value);
+    el.selectPreset.value = 'custom';
+    syncFormatUI();
+  } finally {
+    state.applyingPreset = false;
+  }
+  scheduleCommandPreview();
+}
+
+el.btnResetExport = document.getElementById('btn-reset-export');
+el.btnResetExport.addEventListener('click', resetExportSettings);
+
 el.inputCrf.addEventListener('input', () => {
   el.crfValue.textContent = String(el.inputCrf.value);
   scheduleCommandPreview();
