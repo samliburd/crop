@@ -639,6 +639,8 @@ def create_app(initial_video: Path | None = None) -> Starlette:
             crop_area_ratio=area_ratio,
             source_kbps=source_kbps,
             has_audio=meta.has_audio,
+            crop_size=(norm_crop.w, norm_crop.h),
+            source_fps=meta.fps,
         )
         return JSONResponse(
             {

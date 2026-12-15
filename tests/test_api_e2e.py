@@ -279,7 +279,7 @@ def test_api_presets_and_size_estimate(sample_video: Path, tmp_path: Path) -> No
         rough = client.post("/api/export/command", json={**base, "crf": 23}).json()
         assert rough["estimate_kind"] == "estimate" and rough["estimated_kb"] > 0
         gif = client.post("/api/export/command", json={**base, "output_format": "gif"}).json()
-        assert gif["estimated_kb"] is None
+        assert gif["estimate_kind"] == "estimate" and gif["estimated_kb"] > 0
         bad = client.post("/api/export/command", json={**base, "rotate": 45})
         assert bad.status_code == 400
 

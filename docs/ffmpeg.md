@@ -71,7 +71,7 @@ All of this lives in the pure `command.py` and is shared by `/api/export/command
 | Rotate / flip | `rotate`, `flip_h`, `flip_v` | Applied **after** `crop` so crop coordinates stay in the displayed frame; output-only (the preview is not rotated). |
 | Multiple segments | `normalize_segments()`, `resolve_cut()`, `_concat_graph()` | Segments are clamped, sorted and merged; a segment list covering the whole clip collapses to none. Exports use `trim`/`atrim` + `concat` in a filtergraph and no `-ss`/`-t`. |
 | Audio only | `output_format="audio"`, `audio_format` (`mp3`, `m4a`, `opus`) | `-vn` with `libmp3lame` / `aac` / `libopus`; the suffix is forced from the format (`forced_output_suffix()`). |
-| Size estimate | `estimate_output_size_kb()`, `export_output_duration()` | Exact for size targets; a rough bitrate-based guess for CRF. Returned by the preview endpoint as `estimated_kb` / `estimate_kind`. |
+| Size estimate | `estimate_output_size_kb()`, `export_output_duration()` | Exact for size targets; a rough guess otherwise: CRF video scales the source bitrate by crop area, downscale cap, fps, speed, encoder and x264 preset; GIF by pixels × fps; audio by its fixed bitrate. Returned by the preview endpoint as `estimated_kb` / `estimate_kind`. |
 | Crop as percent | `crop_from_percent()` | Used by batch export to resolve a crop box against each file's own dimensions. |
 | Snapshot | `build_snapshot_command()` | Single cropped PNG frame (`-frames:v 1`), seeked before `-i`. |
 | Border detection | `build_cropdetect_command()`, `parse_cropdetect_output()` | `cropdetect` over three sample windows (15/50/80%); the last `crop=` per window is merged into a bounding box. |

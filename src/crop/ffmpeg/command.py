@@ -752,6 +752,21 @@ def export_output_duration(
     return max(0.05, cut_duration(cut, duration) / speed)
 
 
+_ENCODER_BITRATE_FACTOR = {"libx264": 1.0, "h264_videotoolbox": 1.6, "hevc_videotoolbox": 1.1}
+_PRESET_BITRATE_FACTOR = {
+    "ultrafast": 1.6, "superfast": 1.4, "veryfast": 1.2, "faster": 1.1, "fast": 1.05,
+    "medium": 1.0, "slow": 0.93, "slower": 0.88, "veryslow": 0.85,
+}
+
+
+def _scaled_size(w: int, h: int, max_dimension: int) -> tuple[int, int]:
+    """Output size after the downscale-only `max_dimension` cap (longer side)."""
+    if max_dimension > 0 and max(w, h) > max_dimension:
+        ratio = max_dimension / max(w, h)
+        return max(2, round(w * ratio)), max(2, round(h * ratio))
+    return w, h
+
+
 def estimate_output_size_kb(
     opts: ExportOptions,
     *,
@@ -759,25 +774,46 @@ def estimate_output_size_kb(
     crop_area_ratio: float,
     source_kbps: float,
     has_audio: bool,
+    crop_size: tuple[int, int] | None = None,
+    source_fps: float = 0.0,
 ) -> tuple[int, str] | None:
     """Estimate the output size in KB as `(kb, kind)`; kind is "target" (exact goal) or "estimate".
 
-    CRF sizes depend on content, so that estimate is deliberately rough: the source bitrate scaled
-    by the cropped area and by about 2x per 6 CRF steps relative to a typical CRF 23 source.
+    Estimates are deliberately rough because sizes depend on content. CRF video scales the source
+    bitrate by cropped area, the downscale cap, frame-rate change, ~2x per 6 CRF steps (relative to
+    a typical CRF 23 source), the encoder and the x264 preset. GIF uses a bytes-per-pixel guess.
     """
-    if opts.output_format == "gif":
-        return None
     if opts.output_format == "webm":
         return opts.webm_target_kb, "target"
     if opts.output_format == "audio":
         kbps = AUDIO_FORMATS[opts.audio_format][2]
         return round(kbps * out_duration / 8), "estimate"
+    if opts.output_format == "gif":
+        if crop_size is None:
+            return None
+        w, h = _scaled_size(*crop_size, opts.gif_max_dimension)
+        fps = min(opts.gif_fps, source_fps) if source_fps > 0 else opts.gif_fps
+        bytes_per_px = {"off": 0.22, "light": 0.17, "strong": 0.13}[opts.gif_denoise]
+        return round(w * h * fps * out_duration * bytes_per_px / 1000), "estimate"
     if opts.rate_mode == "size":
         return opts.video_target_kb, "target"
     video_kbps = source_kbps * max(0.01, min(1.0, crop_area_ratio)) * 2 ** ((23 - opts.crf) / 6)
-    if opts.max_dimension > 0:
+    if crop_size is not None:
+        w, h = crop_size
+        sw, sh = _scaled_size(w, h, opts.max_dimension)
+        video_kbps *= ((sw * sh) / max(1, w * h)) ** 0.85
+    elif opts.max_dimension > 0:
         video_kbps *= 0.75  # rough allowance for downscaling
-    audio_kbps = 192 if has_audio and opts.audio_mode != "mute" else 0
+    if opts.fps > 0 and source_fps > opts.fps:
+        video_kbps *= (opts.fps / source_fps) ** 0.7
+    if opts.speed > 1:
+        video_kbps *= opts.speed ** 0.5  # more motion per output second
+    video_kbps *= _ENCODER_BITRATE_FACTOR.get(opts.encoder, 1.0)
+    if opts.encoder == "libx264":
+        video_kbps *= _PRESET_BITRATE_FACTOR.get(opts.preset, 1.0)
+    audio_kbps = 0
+    if has_audio and opts.audio_mode != "mute":
+        audio_kbps = 128 if opts.audio_mode == "aac" else 192
     return round((video_kbps + audio_kbps) * out_duration / 8), "estimate"
 
 

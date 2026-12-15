@@ -366,13 +366,33 @@ def test_estimate_output_size() -> None:
     kw = dict(out_duration=10.0, crop_area_ratio=1.0, source_kbps=2000.0, has_audio=True)
     assert estimate_output_size_kb(ExportOptions(output_format="webm", webm_target_kb=900), **kw) == (900, "target")
     assert estimate_output_size_kb(ExportOptions(rate_mode="size", video_target_kb=700), **kw) == (700, "target")
-    assert estimate_output_size_kb(ExportOptions(output_format="gif"), **kw) is None
+    assert estimate_output_size_kb(ExportOptions(output_format="gif"), **kw) is None  # no crop size
     kb, kind = estimate_output_size_kb(ExportOptions(crf=23), **kw)  # type: ignore[misc]
     assert kind == "estimate" and kb == round((2000 + 192) * 10 / 8)
     smaller, _ = estimate_output_size_kb(ExportOptions(crf=29), **kw)  # type: ignore[misc]
     assert smaller < kb
     audio_kb, _ = estimate_output_size_kb(ExportOptions(output_format="audio", audio_format="opus"), **kw)  # type: ignore[misc]
     assert audio_kb == round(128 * 10 / 8)
+
+    geo = dict(kw, crop_size=(1920, 1080), source_fps=60.0)
+    base, _ = estimate_output_size_kb(ExportOptions(crf=23), **geo)  # type: ignore[misc]
+    for changed in (
+        ExportOptions(crf=23, max_dimension=640),
+        ExportOptions(crf=23, fps=30),
+        ExportOptions(crf=23, audio_mode="mute"),
+        ExportOptions(crf=23, audio_mode="aac"),
+        ExportOptions(crf=23, preset="veryslow"),
+    ):
+        assert estimate_output_size_kb(changed, **geo)[0] < base  # type: ignore[index]
+    for changed in (
+        ExportOptions(crf=23, encoder="h264_videotoolbox"),
+        ExportOptions(crf=23, speed=2.0),
+        ExportOptions(crf=23, preset="ultrafast"),
+    ):
+        assert estimate_output_size_kb(changed, **geo)[0] > base  # type: ignore[index]
+    gif_big, _ = estimate_output_size_kb(ExportOptions(output_format="gif", gif_max_dimension=0), **geo)  # type: ignore[misc]
+    gif_small, _ = estimate_output_size_kb(ExportOptions(output_format="gif", gif_max_dimension=240), **geo)  # type: ignore[misc]
+    assert 0 < gif_small < gif_big
 
 
 # --- one-shot helpers ------------------------------------------------------------------
