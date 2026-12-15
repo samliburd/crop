@@ -409,6 +409,17 @@ button {
   align-items: center;
   gap: var(--space-2);
   flex-wrap: wrap;
+  /* Two groups: playback on the left, trim buttons on the right. When the trim buttons no
+     longer fit they wrap onto their own line, where space-between puts a lone item at the
+     start, so no width breakpoint or auto margin is needed. */
+  justify-content: space-between;
+}
+
+.transport-main {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
 }
 
 .time-readout {
@@ -470,18 +481,9 @@ button {
 }
 
 .trim-buttons {
-  margin-left: auto;
   display: flex;
   align-items: center;
   gap: var(--space-2);
-}
-
-/* Below ~840px the transport controls need ~816px, so the trim buttons wrap onto their own
-   row; an auto margin would push them to the right edge, so left-align them instead. */
-@container (max-width: 840px) {
-  .trim-buttons {
-    margin-left: 0;
-  }
 }
 
 .toggle-chip {
