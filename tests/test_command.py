@@ -222,3 +222,196 @@ def test_webm_mute_and_too_small_target() -> None:
         )
     with pytest.raises(ValueError):
         ExportOptions(output_format="webm", webm_target_kb=0)
+
+
+# --- scale / speed / fps / orientation -------------------------------------------------
+
+_BASE = dict(
+    frame_width=1280, frame_height=720, duration=10.0, has_audio=True, crop=CropSpec(0, 0, 640, 360)
+)
+
+
+def _video(trim: TrimSpec | None = None, **opts: object) -> list[str]:
+    return build_export_command(Path("in.mp4"), Path("out.mp4"), **_BASE, trim=trim, options=ExportOptions(**opts))
+
+
+def test_scale_orientation_speed_fps_filter_order() -> None:
+    argv = _video(TrimSpec(1, 5), max_dimension=481, rotate=90, flip_h=True, speed=2.0, fps=24)
+    vf = argv[argv.index("-vf") + 1]
+    stages = vf.split(",")
+    assert stages[0] == "crop=640:360:0:0"
+    assert stages[1:3] == ["transpose=1", "hflip"]
+    assert "min(480,iw)" in vf  # odd cap snapped to even so yuv420p stays valid
+    assert vf.endswith("setpts=PTS/2,fps=fps=24")
+    assert argv[argv.index("-af") + 1] == "atempo=2"
+    assert "-c:a" in argv and argv[argv.index("-c:a") + 1] == "aac"  # speed forces re-encode
+    assert argv.index("-t") < argv.index("-i")  # speed rescales time: -t bounds the input
+
+
+def test_defaults_keep_plain_crop_and_audio_copy() -> None:
+    argv = _video()
+    assert argv[argv.index("-vf") + 1] == "crop=640:360:0:0"
+    assert "-af" not in argv and argv[argv.index("-c:a") + 1] == "copy"
+
+
+def test_audio_chain_splits_extreme_speeds() -> None:
+    from crop.ffmpeg.command import build_audio_chain
+
+    assert build_audio_chain(1.0) == ""
+    assert build_audio_chain(4.0) == "atempo=2.0,atempo=2"
+    assert build_audio_chain(0.25) == "atempo=0.5,atempo=0.5"
+
+
+@pytest.mark.parametrize(
+    "bad", [{"rotate": 45}, {"speed": 0}, {"fps": -1}, {"max_dimension": -1}, {"rate_mode": "abr"}, {"audio_format": "wav"}]
+)
+def test_new_options_validated(bad: dict[str, object]) -> None:
+    with pytest.raises(ValueError):
+        ExportOptions(**bad)
+
+
+def test_orientation_applies_to_gif_after_crop() -> None:
+    from crop.ffmpeg.command import build_gif_filter_complex
+
+    graph = build_gif_filter_complex(CropSpec(0, 0, 64, 64), ExportOptions(output_format="gif", rotate=270, flip_v=True))
+    assert graph.startswith("[0:v]crop=64:64:0:0,transpose=2,vflip,fps=")
+
+
+# --- segments ------------------------------------------------------------------------
+
+def test_normalize_segments_sorts_merges_and_detects_full_clip() -> None:
+    from crop.ffmpeg.command import normalize_segments
+
+    out = normalize_segments([TrimSpec(5, 7), TrimSpec(1, 2), TrimSpec(1.5, 3)], 10.0)
+    assert out == [TrimSpec(1.0, 3.0), TrimSpec(5.0, 7.0)]
+    assert normalize_segments([TrimSpec(0, 4), TrimSpec(4, 10)], 10.0) == []
+    with pytest.raises(ValueError, match="too short"):
+        normalize_segments([TrimSpec(1, 1.01)], 10.0)
+
+
+def test_multi_segment_uses_concat_graph_and_no_seek() -> None:
+    segs = [TrimSpec(1, 2), TrimSpec(5, 7)]
+    argv = build_export_command(
+        Path("in.mp4"), Path("out.mp4"), **_BASE, segments=segs, options=ExportOptions(speed=2.0)
+    )
+    graph = argv[argv.index("-filter_complex") + 1]
+    assert "-ss" not in argv and "-t" not in argv and "-vf" not in argv
+    assert "[0:v]trim=start=1.000:end=2.000,setpts=PTS-STARTPTS[v0]" in graph
+    assert "[0:a]atrim=start=5.000:end=7.000,asetpts=PTS-STARTPTS[a1]" in graph
+    assert "concat=n=2:v=1:a=1[vcat][acat]" in graph
+    assert "[vcat]crop=640:360:0:0,setpts=PTS/2[vout]" in graph and "[acat]atempo=2[aout]" in graph
+    assert argv.count("-map") == 2 and "copy" not in argv  # concat forces an audio re-encode
+
+
+def test_multi_segment_without_audio_is_video_only() -> None:
+    argv = build_export_command(
+        Path("in.mp4"), Path("out.mp4"), **{**_BASE, "has_audio": False},
+        segments=[TrimSpec(0, 1), TrimSpec(2, 3)],
+    )
+    graph = argv[argv.index("-filter_complex") + 1]
+    assert "atrim" not in graph and "concat=n=2:v=1:a=0[vcat]" in graph
+    assert "-an" in argv
+
+
+# --- target-size MP4, audio extract, presets, estimates -----------------------------------
+
+def test_size_mode_mp4_is_two_pass_x264() -> None:
+    from crop.ffmpeg.command import build_export_commands
+
+    opts = ExportOptions(rate_mode="size", video_target_kb=2000)
+    pass1, pass2 = build_export_commands(Path("in.mp4"), Path("o.mp4"), **_BASE, options=opts, passlog_prefix="/p/pl")
+    # 2000 KB over 10 s = 1600 kbps, minus 128 kbps AAC.
+    assert pass1[pass1.index("-b:v") + 1] == "1472k" == pass2[pass2.index("-b:v") + 1]
+    assert pass1[pass1.index("-c:v") + 1] == "libx264"
+    assert pass2[-3:-1] == ["-movflags", "+faststart"] and pass2[-1] == "o.mp4"
+    assert pass2[pass2.index("-c:a") + 1] == "aac" and "-crf" not in pass2
+    with pytest.raises(ValueError, match="two-pass"):
+        build_export_command(Path("in.mp4"), Path("o.mp4"), **_BASE, options=opts)
+    with pytest.raises(ValueError, match="libx264"):
+        ExportOptions(rate_mode="size", encoder="h264_videotoolbox")
+
+
+def test_audio_extract_command() -> None:
+    argv = build_export_command(
+        Path("in.mp4"), Path("out.mp3"), **_BASE, trim=TrimSpec(1, 4),
+        options=ExportOptions(output_format="audio", audio_format="mp3"),
+    )
+    assert "-vn" in argv and argv[argv.index("-c:a") + 1] == "libmp3lame"
+    assert argv.index("-ss") < argv.index("-i") < argv.index("-t") and argv[-1] == "out.mp3"
+    assert "-vf" not in argv
+    with pytest.raises(ValueError, match="no audio"):
+        build_export_command(
+            Path("in.mp4"), Path("o.mp3"), **{**_BASE, "has_audio": False},
+            options=ExportOptions(output_format="audio"),
+        )
+    with pytest.raises(ValueError, match="muted"):
+        build_export_command(
+            Path("in.mp4"), Path("o.mp3"), **_BASE,
+            options=ExportOptions(output_format="audio", audio_mode="mute"),
+        )
+
+
+def test_forced_suffix_and_presets_are_valid() -> None:
+    from crop.ffmpeg.command import EXPORT_PRESETS, forced_output_suffix
+
+    assert forced_output_suffix(ExportOptions()) is None
+    assert forced_output_suffix(ExportOptions(output_format="audio", audio_format="opus")) == ".opus"
+    for preset in EXPORT_PRESETS:  # every preset must build a valid ExportOptions
+        ExportOptions(**{k: v for k, v in preset["options"].items() if k in ExportOptions.__dataclass_fields__})
+
+
+def test_estimate_output_size() -> None:
+    from crop.ffmpeg.command import estimate_output_size_kb
+
+    kw = dict(out_duration=10.0, crop_area_ratio=1.0, source_kbps=2000.0, has_audio=True)
+    assert estimate_output_size_kb(ExportOptions(output_format="webm", webm_target_kb=900), **kw) == (900, "target")
+    assert estimate_output_size_kb(ExportOptions(rate_mode="size", video_target_kb=700), **kw) == (700, "target")
+    assert estimate_output_size_kb(ExportOptions(output_format="gif"), **kw) is None
+    kb, kind = estimate_output_size_kb(ExportOptions(crf=23), **kw)  # type: ignore[misc]
+    assert kind == "estimate" and kb == round((2000 + 192) * 10 / 8)
+    smaller, _ = estimate_output_size_kb(ExportOptions(crf=29), **kw)  # type: ignore[misc]
+    assert smaller < kb
+    audio_kb, _ = estimate_output_size_kb(ExportOptions(output_format="audio", audio_format="opus"), **kw)  # type: ignore[misc]
+    assert audio_kb == round(128 * 10 / 8)
+
+
+# --- one-shot helpers ------------------------------------------------------------------
+
+def test_snapshot_thumbnail_waveform_and_cropdetect_commands() -> None:
+    from crop.ffmpeg.command import (
+        build_cropdetect_command,
+        build_snapshot_command,
+        build_thumbnail_strip_command,
+        build_waveform_command,
+        parse_cropdetect_output,
+    )
+
+    snap = build_snapshot_command(
+        Path("in.mp4"), Path("f.jpg"), timestamp=1.5, frame_width=1280, frame_height=720,
+        crop=CropSpec(0, 0, 641, 361), options=ExportOptions(rotate=90),
+    )
+    assert snap[snap.index("-vf") + 1] == "crop=640:360:0:0,transpose=1"
+    assert snap.index("-ss") < snap.index("-i") and "-q:v" in snap and snap[-1] == "f.jpg"
+    assert "-vf" not in build_snapshot_command(
+        Path("in.mp4"), Path("f.png"), timestamp=0, frame_width=64, frame_height=64
+    )
+
+    thumbs = build_thumbnail_strip_command(Path("in.mp4"), Path("t.jpg"), duration=30.0, tiles=12)
+    assert "fps=12/30.000,scale=-2:48,tile=12x1" in thumbs
+    wave = build_waveform_command(Path("in.mp4"), Path("w.png"), width=1000, height=40)
+    assert "showwavespic=s=1000x40" in wave[wave.index("-filter_complex") + 1]
+
+    detect = build_cropdetect_command(Path("in.mp4"), start=5.0)
+    assert detect[detect.index("-ss") + 1] == "5.000" and "cropdetect=limit=24:round=2:reset=0" in detect
+
+    a = "x crop=1920:800:0:140\nx crop=1920:804:0:138\n"
+    b = "x crop=1900:790:10:145\n"
+    assert parse_cropdetect_output([a, b]) == CropSpec(0, 138, 1920, 804)
+    assert parse_cropdetect_output(["no match"]) is None
+
+
+def test_crop_from_percent() -> None:
+    from crop.ffmpeg.command import crop_from_percent
+
+    assert crop_from_percent({"x": 10, "y": 25, "w": 50, "h": 50}, 1000, 400) == CropSpec(100, 100, 500, 200)
+    assert crop_from_percent({}, 640, 360) == CropSpec(0, 0, 640, 360)

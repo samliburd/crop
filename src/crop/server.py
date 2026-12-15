@@ -24,7 +24,11 @@ from crop.ffmpeg.command import (
     CropSpec,
     ExportOptions,
     TrimSpec,
+    EXPORT_PRESETS,
     build_export_commands,
+    estimate_output_size_kb,
+    export_output_duration,
+    forced_output_suffix,
     format_commands,
     normalize_crop,
 )
@@ -153,7 +157,7 @@ def _range_file_response(request: Request, file_path: Path) -> Response:
 def _parse_export_payload(
     payload: dict[str, Any],
     entry: VideoEntry,
-) -> tuple[CropSpec, TrimSpec | None, ExportOptions, Path]:
+) -> tuple[CropSpec, TrimSpec | None, list[TrimSpec], ExportOptions, Path]:
     meta = entry.metadata
     crop_raw = payload.get("crop") or {}
     crop = CropSpec(
@@ -168,6 +172,15 @@ def _parse_export_payload(
     if isinstance(trim_raw, dict) and trim_raw.get("start") is not None and trim_raw.get("end") is not None:
         trim = TrimSpec(start=float(trim_raw["start"]), end=float(trim_raw["end"]))
 
+    segments_raw = payload.get("segments")
+    segments: list[TrimSpec] = []
+    if isinstance(segments_raw, list):
+        segments = [
+            TrimSpec(start=float(seg["start"]), end=float(seg["end"]))
+            for seg in segments_raw
+            if isinstance(seg, dict) and seg.get("start") is not None and seg.get("end") is not None
+        ]
+
     options = ExportOptions(
         encoder=payload.get("encoder", "libx264"),
         crf=int(payload.get("crf", 18)),
@@ -181,22 +194,30 @@ def _parse_export_payload(
         gif_speed=float(payload.get("gif_speed", 1)),
         gif_denoise=str(payload.get("gif_denoise", "off")),
         webm_target_kb=int(payload.get("webm_target_kb", 4000)),
+        max_dimension=int(payload.get("max_dimension", 0)),
+        speed=float(payload.get("speed", 1)),
+        fps=float(payload.get("fps", 0)),
+        rotate=int(payload.get("rotate", 0)),
+        flip_h=bool(payload.get("flip_h", False)),
+        flip_v=bool(payload.get("flip_v", False)),
+        rate_mode=str(payload.get("rate_mode", "crf")),
+        video_target_kb=int(payload.get("video_target_kb", 8000)),
+        audio_format=str(payload.get("audio_format", "mp3")),
     )
 
     raw_output = str(payload.get("output_path") or "").strip()
     output_path = Path(raw_output).expanduser() if raw_output else entry.default_output_path
     if not output_path.is_absolute():
         output_path = entry.default_output_path.parent / output_path
-    if options.output_format == "gif" and output_path.suffix.lower() != ".gif":
-        output_path = output_path.with_suffix(".gif")
-    if options.output_format == "webm" and output_path.suffix.lower() != ".webm":
-        output_path = output_path.with_suffix(".webm")
+    forced_suffix = forced_output_suffix(options)
+    if forced_suffix and output_path.suffix.lower() != forced_suffix:
+        output_path = output_path.with_suffix(forced_suffix)
     output_path = output_path.resolve()
 
     if output_path == meta.path.resolve():
         raise ValueError("Output path cannot overwrite the original source video.")
 
-    return crop, trim, options, output_path
+    return crop, trim, segments, options, output_path
 
 
 def create_app(initial_video: Path | None = None) -> Starlette:
@@ -230,6 +251,9 @@ def create_app(initial_video: Path | None = None) -> Starlette:
                 "encoders": detect_available_encoders(),
             }
         )
+
+    async def list_presets(_request: Request) -> JSONResponse:
+        return JSONResponse({"presets": list(EXPORT_PRESETS)})
 
     async def get_current_video(_request: Request) -> JSONResponse:
         entry = registry.current()
@@ -380,7 +404,7 @@ def create_app(initial_video: Path | None = None) -> Starlette:
             return JSONResponse({"error": "Video not found"}, status_code=404)
 
         try:
-            crop, trim, options, output_path = _parse_export_payload(payload, entry)
+            crop, trim, segments, options, output_path = _parse_export_payload(payload, entry)
             meta = entry.metadata
             norm_crop = normalize_crop(
                 crop,
@@ -397,16 +421,31 @@ def create_app(initial_video: Path | None = None) -> Starlette:
                 has_audio=meta.has_audio,
                 crop=crop,
                 trim=trim,
+                segments=segments,
                 options=options,
                 include_progress=False,
             )
         except ValueError as exc:
             return JSONResponse({"error": str(exc)}, status_code=400)
 
+        out_duration = export_output_duration(
+            duration=meta.duration, trim=trim, segments=segments, options=options
+        )
+        source_kbps = meta.size_bytes * 8 / 1000 / max(0.05, meta.duration)
+        area_ratio = (norm_crop.w * norm_crop.h) / max(1, meta.display_width * meta.display_height)
+        estimate = estimate_output_size_kb(
+            options,
+            out_duration=out_duration,
+            crop_area_ratio=area_ratio,
+            source_kbps=source_kbps,
+            has_audio=meta.has_audio,
+        )
         return JSONResponse(
             {
                 "command": format_commands(argvs),
                 "output_path": str(output_path),
+                "estimated_kb": estimate[0] if estimate else None,
+                "estimate_kind": estimate[1] if estimate else None,
                 "normalized_crop": {
                     "x": norm_crop.x,
                     "y": norm_crop.y,
@@ -427,7 +466,7 @@ def create_app(initial_video: Path | None = None) -> Starlette:
             return JSONResponse({"error": "Video not found"}, status_code=404)
 
         try:
-            crop, trim, options, output_path = _parse_export_payload(payload, entry)
+            crop, trim, segments, options, output_path = _parse_export_payload(payload, entry)
             if output_path.exists() and not options.overwrite:
                 return JSONResponse(
                     {
@@ -448,6 +487,7 @@ def create_app(initial_video: Path | None = None) -> Starlette:
                 has_audio=meta.has_audio,
                 crop=crop,
                 trim=trim,
+                segments=segments,
                 options=options,
                 include_progress=True,
                 passlog_prefix=str(passlog_prefix),
@@ -455,14 +495,9 @@ def create_app(initial_video: Path | None = None) -> Starlette:
         except ValueError as exc:
             return JSONResponse({"error": str(exc)}, status_code=400)
 
-        target_duration = (
-            max(0.05, trim.end - trim.start)
-            if trim is not None
-            else max(0.05, entry.metadata.duration)
+        target_duration = export_output_duration(
+            duration=entry.metadata.duration, trim=trim, segments=segments, options=options
         )
-        if options.output_format == "gif":
-            # ffmpeg reports progress in output time, which speed rescales.
-            target_duration = max(0.05, target_duration / options.gif_speed)
         job = runner.start_export(
             entry.video_id,
             output_path,
@@ -515,6 +550,7 @@ def create_app(initial_video: Path | None = None) -> Starlette:
     routes = [
         Route("/", index, methods=["GET"]),
         Route("/api/health", health, methods=["GET"]),
+        Route("/api/presets", list_presets, methods=["GET"]),
         Route("/api/videos/current", get_current_video, methods=["GET"]),
         Route("/api/videos/open-path", open_path, methods=["POST"]),
         Route("/api/videos/pick-local", pick_local_file, methods=["POST"]),

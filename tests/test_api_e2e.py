@@ -191,3 +191,94 @@ def test_api_webm_two_pass_export(sample_video: Path, tmp_path: Path) -> None:
             capture_output=True, text=True, check=True,
         ).stdout.split()
         assert set(codecs) == {"vp9", "opus"}
+
+
+def _export(client: TestClient, payload: dict) -> dict:
+    """Start an export, drain its SSE stream, and return the final snapshot."""
+    started = client.post("/api/export", json=payload)
+    assert started.status_code == 202, started.text
+    last: dict = {}
+    with client.stream("GET", f"/api/export/{started.json()['job_id']}/progress") as sse:
+        for line in sse.iter_lines():
+            if line.startswith("data: "):
+                last = json.loads(line.removeprefix("data: "))
+    return last
+
+
+def _streams(path: Path) -> dict[str, str]:
+    out = subprocess.run(
+        ["ffprobe", "-v", "error", "-show_entries", "stream=codec_type,codec_name", "-of", "csv=p=0", str(path)],
+        capture_output=True, text=True, check=True,
+    ).stdout.split()
+    return {line.split(",")[1]: line.split(",")[0] for line in out}
+
+
+@pytest.mark.parametrize(
+    ("name", "extra", "check"),
+    [
+        # Two kept segments (0.2-0.8 and 1.2-1.8) concatenated, with audio, rotated and downscaled.
+        (
+            "segments",
+            {"segments": [{"start": 0.2, "end": 0.8}, {"start": 1.2, "end": 1.8}], "rotate": 90, "max_dimension": 200},
+            lambda p: (
+                abs(probe_video(p).duration - 1.2) < 0.25
+                and probe_video(p).display_height == 200
+                and probe_video(p).display_width == 180
+            ),
+        ),
+        # 2x speed over a 1 s trim -> ~0.5 s output with audio re-encoded through atempo.
+        (
+            "speed",
+            {"trim": {"start": 0.0, "end": 1.0}, "speed": 2.0, "fps": 10},
+            lambda p: abs(probe_video(p).duration - 0.5) < 0.25 and _streams(p).get("audio") == "aac",
+        ),
+        # Target-size MP4 is genuinely two-pass and lands near the budget.
+        (
+            "size",
+            {"rate_mode": "size", "video_target_kb": 300, "audio_mode": "aac"},
+            lambda p: 0 < p.stat().st_size < 330_000 and _streams(p).get("video") == "h264",
+        ),
+        # Audio extraction: no video stream, MP3 codec, suffix forced.
+        (
+            "audio",
+            {"output_format": "audio", "audio_format": "mp3", "trim": {"start": 0.0, "end": 1.0}},
+            lambda p: p.suffix == ".mp3" and _streams(p) == {"audio": "mp3"},
+        ),
+    ],
+)
+def test_api_real_exports_for_new_options(
+    sample_video: Path, tmp_path: Path, name: str, extra: dict, check
+) -> None:
+    app = create_app(initial_video=sample_video)
+    with TestClient(app) as client:
+        video_id = client.get("/api/videos/current").json()["video"]["video_id"]
+        payload = {
+            "video_id": video_id,
+            "crop": {"x": 0, "y": 0, "w": 400, "h": 360},
+            "output_path": str(tmp_path / f"{name}.mp4"),
+            **extra,
+        }
+        final = _export(client, payload)
+        assert final["status"] == "completed", final["error"]
+        out = Path(final["output_path"])
+        assert out.is_file()
+        assert check(out), f"{name}: unexpected output {probe_video(out) if out.suffix != '.mp3' else out.stat().st_size}"
+        assert not list(app.state.runner.cache_dir.glob("*_2pass*")) if hasattr(app.state, "runner") else True
+
+
+def test_api_presets_and_size_estimate(sample_video: Path, tmp_path: Path) -> None:
+    app = create_app(initial_video=sample_video)
+    with TestClient(app) as client:
+        presets = client.get("/api/presets").json()["presets"]
+        assert {"discord-10", "slack-gif", "twitter"} <= {p["id"] for p in presets}
+
+        video_id = client.get("/api/videos/current").json()["video"]["video_id"]
+        base = {"video_id": video_id, "output_path": str(tmp_path / "e.mp4")}
+        target = client.post("/api/export/command", json={**base, "rate_mode": "size", "video_target_kb": 700}).json()
+        assert (target["estimated_kb"], target["estimate_kind"]) == (700, "target")
+        rough = client.post("/api/export/command", json={**base, "crf": 23}).json()
+        assert rough["estimate_kind"] == "estimate" and rough["estimated_kb"] > 0
+        gif = client.post("/api/export/command", json={**base, "output_format": "gif"}).json()
+        assert gif["estimated_kb"] is None
+        bad = client.post("/api/export/command", json={**base, "rotate": 45})
+        assert bad.status_code == 400
