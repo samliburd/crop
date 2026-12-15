@@ -32,26 +32,26 @@
       </div>
 
       <div class="open-controls">
-        <md-filled-button id="btn-pick-local" type="button">
+        <md-filled-button id="btn-pick-local" title="Choose a video file on this computer with the macOS file picker" type="button">
           <md-icon slot="icon" aria-hidden="true">folder_open</md-icon>
           Open File…
         </md-filled-button>
 
-        <md-outlined-button id="btn-browse-upload" type="button">
+        <md-outlined-button id="btn-browse-upload" title="Upload a video from the browser (works on any platform)" type="button">
           Browse / Upload…
         </md-outlined-button>
         <input id="file-input" type="file" accept="video/*" hidden>
 
         <form id="open-path-form" class="path-form" autocomplete="off">
           <md-outlined-text-field
-            id="path-input"
+            id="path-input" title="Path of a local video file"
             class="path-input"
             aria-label="Local video path"
             placeholder="Local video path, e.g. /path/to/video.mp4"
             spellcheck="false"
             autocomplete="off"
           ></md-outlined-text-field>
-          <md-text-button id="btn-load-path" type="submit">Load</md-text-button>
+          <md-text-button id="btn-load-path" title="Load the video at this path" type="submit">Load</md-text-button>
         </form>
       </div>
 
@@ -59,7 +59,7 @@
         Batch…
       </md-text-button>
 
-      <md-text-button id="btn-info" class="topbar-info" type="button" disabled>
+      <md-text-button id="btn-info" title="Show details about this video" class="topbar-info" type="button" disabled>
         <md-icon slot="icon" aria-hidden="true">info</md-icon>
         Info
       </md-text-button>
@@ -79,7 +79,7 @@
               or pass a path via <code>uv run crop video.mp4</code>.
             </p>
             <div class="empty-actions">
-              <md-filled-button id="btn-empty-pick" type="button">
+              <md-filled-button id="btn-empty-pick" title="Choose a video file on this computer with the macOS file picker" type="button">
                 <md-icon slot="icon" aria-hidden="true">video_file</md-icon>
                 Choose Video…
               </md-filled-button>
@@ -159,7 +159,7 @@
         <footer class="transport-bar" aria-label="Playback and trim timeline">
           <div class="transport-controls">
             <div class="transport-main">
-            <md-filled-tonal-button id="btn-play" type="button" disabled>
+            <md-filled-tonal-button id="btn-play" title="Play / pause (Space)" type="button" disabled>
               Play
             </md-filled-tonal-button>
             <md-outlined-button id="btn-step-back" type="button" title="Previous frame (,)" disabled>
@@ -188,7 +188,7 @@
                 Set Out
               </md-outlined-button>
               <label class="toggle-chip">
-                <md-checkbox id="chk-loop-trim" touch-target="wrapper" checked disabled></md-checkbox>
+                <md-checkbox id="chk-loop-trim" title="Loop playback inside the trim range" touch-target="wrapper" checked disabled></md-checkbox>
                 <span>Loop Trim</span>
               </label>
             </div>
@@ -242,27 +242,27 @@
               <md-icon class="chevron chevron-closed" aria-hidden="true">keyboard_arrow_right</md-icon>
               <h2 class="md-typescale-title-medium">Crop Geometry</h2>
             </span>
-            <md-text-button id="btn-reset-crop" class="section-action" type="button" disabled>
+            <md-text-button id="btn-reset-crop" title="Reset the crop box to the full frame" class="section-action" type="button" disabled>
               Reset
             </md-text-button>
           </summary>
 
           <div class="section-body">
             <md-chip-set class="preset-chips" aria-label="Aspect ratio presets">
-              <md-filter-chip class="preset-chip" label="Free" data-aspect="free" selected></md-filter-chip>
-              <md-filter-chip class="preset-chip" label="16:9" data-aspect="16:9"></md-filter-chip>
-              <md-filter-chip class="preset-chip" label="9:16" data-aspect="9:16"></md-filter-chip>
-              <md-filter-chip class="preset-chip" label="1:1" data-aspect="1:1"></md-filter-chip>
-              <md-filter-chip class="preset-chip" label="4:5" data-aspect="4:5"></md-filter-chip>
-              <md-filter-chip class="preset-chip" label="4:3" data-aspect="4:3"></md-filter-chip>
-              <md-filter-chip class="preset-chip" label="21:9" data-aspect="21:9"></md-filter-chip>
+              <md-filter-chip class="preset-chip" label="Free" title="Draw any shape" data-aspect="free" selected></md-filter-chip>
+              <md-filter-chip class="preset-chip" label="16:9" title="Lock the crop to 16:9" data-aspect="16:9"></md-filter-chip>
+              <md-filter-chip class="preset-chip" label="9:16" title="Lock the crop to 9:16 (vertical)" data-aspect="9:16"></md-filter-chip>
+              <md-filter-chip class="preset-chip" label="1:1" title="Lock the crop to a square" data-aspect="1:1"></md-filter-chip>
+              <md-filter-chip class="preset-chip" label="4:5" title="Lock the crop to 4:5" data-aspect="4:5"></md-filter-chip>
+              <md-filter-chip class="preset-chip" label="4:3" title="Lock the crop to 4:3" data-aspect="4:3"></md-filter-chip>
+              <md-filter-chip class="preset-chip" label="21:9" title="Lock the crop to 21:9 (ultrawide)" data-aspect="21:9"></md-filter-chip>
             </md-chip-set>
 
             <div class="coord-grid">
-              <md-outlined-text-field id="input-x" label="X" type="number" step="any" value="0" disabled></md-outlined-text-field>
-              <md-outlined-text-field id="input-y" label="Y" type="number" step="any" value="0" disabled></md-outlined-text-field>
-              <md-outlined-text-field id="input-w" label="Width" type="number" step="any" value="0" disabled></md-outlined-text-field>
-              <md-outlined-text-field id="input-h" label="Height" type="number" step="any" value="0" disabled></md-outlined-text-field>
+              <md-outlined-text-field id="input-x" title="Left edge of the crop box, in pixels" label="X" type="number" step="any" value="0" disabled></md-outlined-text-field>
+              <md-outlined-text-field id="input-y" title="Top edge of the crop box, in pixels" label="Y" type="number" step="any" value="0" disabled></md-outlined-text-field>
+              <md-outlined-text-field id="input-w" title="Crop width in pixels (snapped to even numbers)" label="Width" type="number" step="any" value="0" disabled></md-outlined-text-field>
+              <md-outlined-text-field id="input-h" title="Crop height in pixels (snapped to even numbers)" label="Height" type="number" step="any" value="0" disabled></md-outlined-text-field>
             </div>
 
             <div class="action-row">
@@ -281,21 +281,21 @@
               <md-icon class="chevron chevron-closed" aria-hidden="true">keyboard_arrow_right</md-icon>
               <h2 class="md-typescale-title-medium">Trim Range</h2>
             </span>
-            <md-text-button id="btn-reset-trim" class="section-action" type="button" disabled>
+            <md-text-button id="btn-reset-trim" title="Reset the trim range to the whole clip" class="section-action" type="button" disabled>
               Reset
             </md-text-button>
           </summary>
 
           <div class="section-body">
             <div class="coord-grid">
-              <md-outlined-text-field id="input-trim-start" label="Start (s)" type="number" step="any" value="0" disabled></md-outlined-text-field>
-              <md-outlined-text-field id="input-trim-end" label="End (s)" type="number" step="any" value="0" disabled></md-outlined-text-field>
+              <md-outlined-text-field id="input-trim-start" title="Trim start in seconds" label="Start (s)" type="number" step="any" value="0" disabled></md-outlined-text-field>
+              <md-outlined-text-field id="input-trim-end" title="Trim end in seconds" label="End (s)" type="number" step="any" value="0" disabled></md-outlined-text-field>
             </div>
 
             <div class="action-row">
               <md-outlined-button id="btn-add-segment" type="button" title="Keep the current trim range as a segment" disabled>Add segment</md-outlined-button>
               <md-outlined-button id="btn-cut-out" type="button" title="Remove the current trim range and keep everything else" disabled>Cut out</md-outlined-button>
-              <md-text-button id="btn-clear-segments" type="button" disabled>Clear</md-text-button>
+              <md-text-button id="btn-clear-segments" title="Remove all kept segments and go back to a single trim range" type="button" disabled>Clear</md-text-button>
             </div>
             <p id="segment-summary" class="segment-summary md-typescale-body-small" hidden></p>
             <ul id="segment-list" class="segment-list" aria-label="Kept segments"></ul>
@@ -318,13 +318,13 @@
 
           <div class="section-body">
             <div class="form-stack">
-              <md-outlined-select id="select-preset" label="Preset" value="custom">
+              <md-outlined-select id="select-preset" title="Fill the settings for a platform with a size limit" label="Preset" value="custom">
                 <md-select-option value="custom" selected>
                   <div slot="headline">Custom</div>
                 </md-select-option>
               </md-outlined-select>
 
-              <md-outlined-select id="select-format" label="Format" value="video">
+              <md-outlined-select id="select-format" title="Output container: MP4 video, animated GIF, two-pass WebM or audio only" label="Format" value="video">
                 <md-select-option value="video" selected>
                   <div slot="headline">Video (MP4)</div>
                 </md-select-option>
@@ -346,10 +346,10 @@
               <div id="gif-options" class="form-stack" hidden>
                 <div class="coord-grid">
                   <md-outlined-text-field id="input-gif-dim" label="Max side (px)" title="Longer side in pixels; 0 keeps the cropped size" type="number" step="any" value="480"></md-outlined-text-field>
-                  <md-outlined-text-field id="input-gif-fps" label="FPS" type="number" step="any" value="15"></md-outlined-text-field>
+                  <md-outlined-text-field id="input-gif-fps" title="GIF frame rate; lower is smaller" label="FPS" type="number" step="any" value="15"></md-outlined-text-field>
                 </div>
-                <md-outlined-text-field id="input-gif-speed" label="Speed (×)" type="number" step="any" value="1"></md-outlined-text-field>
-                <md-outlined-select id="select-gif-denoise" label="Denoise" value="off">
+                <md-outlined-text-field id="input-gif-speed" title="GIF playback speed multiplier" label="Speed (×)" type="number" step="any" value="1"></md-outlined-text-field>
+                <md-outlined-select id="select-gif-denoise" title="Smooth noise before palette generation to shrink the GIF" label="Denoise" value="off">
                   <md-select-option value="off" selected>
                     <div slot="headline">Off</div>
                   </md-select-option>
@@ -363,7 +363,7 @@
               </div>
 
               <div id="audio-options" class="form-stack" hidden>
-                <md-outlined-select id="select-audio-format" label="Audio format" value="mp3">
+                <md-outlined-select id="select-audio-format" title="Audio-only output format and quality" label="Audio format" value="mp3">
                   <md-select-option value="mp3" selected>
                     <div slot="headline">MP3 (VBR ~190 kbps)</div>
                   </md-select-option>
@@ -377,13 +377,13 @@
               </div>
 
               <div id="video-options" class="form-stack">
-                <md-outlined-select id="select-encoder" label="Encoder" value="libx264">
+                <md-outlined-select id="select-encoder" title="Software H.264 is best quality per size; VideoToolbox is faster but larger" label="Encoder" value="libx264">
                   <md-select-option value="libx264" selected>
                     <div slot="headline">Software H.264 (libx264)</div>
                   </md-select-option>
                 </md-outlined-select>
 
-                <md-outlined-select id="select-rate-mode" label="Rate control" value="crf">
+                <md-outlined-select id="select-rate-mode" title="Constant quality, or two-pass encoding aimed at a target file size" label="Rate control" value="crf">
                   <md-select-option value="crf" selected>
                     <div slot="headline">Constant quality (CRF)</div>
                   </md-select-option>
@@ -397,14 +397,14 @@
                     <label for="input-crf">Quality (CRF)</label>
                     <span id="crf-value" class="tabular">18</span>
                   </div>
-                  <md-slider id="input-crf" min="10" max="32" step="1" value="18" labeled></md-slider>
+                  <md-slider id="input-crf" title="Quality (CRF): lower is better quality and a bigger file" min="10" max="32" step="1" value="18" labeled></md-slider>
                 </div>
 
                 <div id="size-field" class="form-stack" hidden>
                   <md-outlined-text-field id="input-video-size" label="Target size (MB)" title="Two-pass H.264. Audio is re-encoded as AAC 128k. Simple footage may land well under the target." type="number" step="any" value="8"></md-outlined-text-field>
                 </div>
 
-                <md-outlined-select id="select-audio" label="Audio" value="copy">
+                <md-outlined-select id="select-audio" title="Copy the original audio, re-encode it as AAC, or remove it" label="Audio" value="copy">
                   <md-select-option value="copy" selected>
                     <div slot="headline">Copy original stream</div>
                   </md-select-option>
@@ -426,7 +426,7 @@
               </div>
 
               <div id="orient-options" class="form-stack">
-                <md-outlined-select id="select-rotate" label="Rotate output" value="0">
+                <md-outlined-select id="select-rotate" title="Rotate the output after cropping" label="Rotate output" value="0">
                   <md-select-option value="0" selected>
                     <div slot="headline">None</div>
                   </md-select-option>
@@ -441,11 +441,11 @@
                   </md-select-option>
                 </md-outlined-select>
                 <div class="checkbox-pair">
-                  <label class="checkbox-row">
+                  <label class="checkbox-row" title="Mirror the video left to right">
                     <md-checkbox id="chk-flip-h" touch-target="wrapper"></md-checkbox>
                     <span>Flip horizontal</span>
                   </label>
-                  <label class="checkbox-row">
+                  <label class="checkbox-row" title="Mirror the video top to bottom">
                     <md-checkbox id="chk-flip-v" touch-target="wrapper"></md-checkbox>
                     <span>Flip vertical</span>
                   </label>
@@ -455,7 +455,7 @@
               <div id="compat-options" class="form-stack">
                 <label class="checkbox-row" title="Remove metadata, chapters, subtitle and data streams, and add platform-friendly flags (stereo 48 kHz AAC, High profile)">
                   <md-checkbox id="chk-web-safe" touch-target="wrapper" checked></md-checkbox>
-                  <span>Web-safe output (strip metadata, chapters, subs)</span>
+                  <span>Web-safe output</span>
                 </label>
                 <label id="tonemap-row" class="checkbox-row" title="HDR source detected: convert to SDR BT.709 so colours are not washed out" hidden>
                   <md-checkbox id="chk-tonemap" touch-target="wrapper" checked></md-checkbox>
@@ -464,7 +464,7 @@
               </div>
 
               <md-outlined-text-field
-                id="input-output"
+                id="input-output" title="Where the exported file is written"
                 class="output-textarea"
                 label="Output path"
                 type="textarea"
@@ -475,7 +475,7 @@
                 disabled
               ></md-outlined-text-field>
 
-              <label class="checkbox-row">
+              <label class="checkbox-row" title="Replace the output file if it already exists">
                 <md-checkbox id="chk-overwrite" touch-target="wrapper"></md-checkbox>
                 <span>Overwrite existing output file</span>
               </label>
@@ -494,7 +494,7 @@
             </span>
             <span class="copy section-action">
               <md-text-button
-                id="btn-copy-cmd"
+                id="btn-copy-cmd" title="Copy the ffmpeg command to the clipboard"
                 type="button"
                 aria-label="Copy ffmpeg command"
               >
@@ -535,11 +535,11 @@
 
         <div class="export-footer">
           <div class="export-actions">
-            <md-filled-button id="btn-export" class="btn-full" type="button" disabled>
+            <md-filled-button id="btn-export" title="Run ffmpeg with these settings" class="btn-full" type="button" disabled>
               <md-icon slot="icon" aria-hidden="true">content_cut</md-icon>
               <span id="btn-export-label">Export Video</span>
             </md-filled-button>
-            <md-outlined-button id="btn-cancel-export" type="button" hidden>
+            <md-outlined-button id="btn-cancel-export" title="Stop the export and delete the partial file" type="button" hidden>
               Cancel
             </md-outlined-button>
           </div>
@@ -553,7 +553,7 @@
           </div>
 
           <div id="export-result" class="export-result" role="status" aria-live="polite"></div>
-          <md-outlined-button id="btn-reveal" class="btn-full" type="button" hidden>
+          <md-outlined-button id="btn-reveal" title="Show the exported file in Finder" class="btn-full" type="button" hidden>
             Reveal in Finder
           </md-outlined-button>
         </div>
@@ -568,7 +568,7 @@
       <div id="info-advanced" class="info-advanced" hidden></div>
     </form>
     <div slot="actions">
-      <md-text-button id="btn-info-more" type="button" aria-expanded="false">Show more</md-text-button>
+      <md-text-button id="btn-info-more" title="Toggle the full ffprobe-style report" type="button" aria-expanded="false">Show more</md-text-button>
       <span class="actions-spacer"></span>
       <md-text-button form="info-dialog-form" value="close">Close</md-text-button>
     </div>
@@ -583,7 +583,7 @@
         Files are exported in full (no trim) next to the original as <code>&lt;name&gt;_cropped</code> (or <code>&lt;name&gt;_1</code> when no crop is drawn).
       </p>
       <md-outlined-text-field
-        id="batch-paths"
+        id="batch-paths" title="One video path per line"
         label="Video paths (one per line)"
         type="textarea"
         rows="6"
@@ -597,7 +597,7 @@
     <div slot="actions">
       <md-text-button id="btn-batch-cancel" type="button" hidden>Cancel batch</md-text-button>
       <md-text-button id="btn-batch-close" type="button">Close</md-text-button>
-      <md-filled-button id="btn-batch-start" type="button">Start batch</md-filled-button>
+      <md-filled-button id="btn-batch-start" title="Export every listed video with the current settings" type="button">Start batch</md-filled-button>
     </div>
   </md-dialog>
 
@@ -627,7 +627,7 @@
       </section>
     </div>
     <div slot="actions">
-      <md-text-button id="btn-show-shortcuts" type="button">Keyboard shortcuts</md-text-button>
+      <md-text-button id="btn-show-shortcuts" title="List all keyboard shortcuts" type="button">Keyboard shortcuts</md-text-button>
       <md-text-button id="btn-theme-close" type="button">Close</md-text-button>
     </div>
   </md-dialog>
