@@ -485,6 +485,23 @@
           </div>
         </details>
 
+        <md-divider></md-divider>
+
+        <details class="panel-section">
+          <summary class="section-header">
+            <span class="section-title-group">
+              <md-icon class="chevron chevron-open" aria-hidden="true">keyboard_arrow_down</md-icon>
+              <md-icon class="chevron chevron-closed" aria-hidden="true">keyboard_arrow_right</md-icon>
+              <h2 class="md-typescale-title-medium">Recent Exports</h2>
+            </span>
+          </summary>
+
+          <div class="section-body">
+            <p id="history-empty" class="history-empty md-typescale-body-small">Nothing exported in this session yet.</p>
+            <ul id="history-list" class="history-list" aria-label="Recent exports"></ul>
+          </div>
+        </details>
+
         <div class="export-footer">
           <div class="export-actions">
             <md-filled-button id="btn-export" class="btn-full" type="button" disabled>

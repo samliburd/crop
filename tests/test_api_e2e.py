@@ -360,3 +360,20 @@ def test_api_timeline_thumbnails_and_waveform(
     with TestClient(silent) as client:
         video_id = client.get("/api/videos/current").json()["video"]["video_id"]
         assert client.get(f"/api/videos/{video_id}/timeline/waveform").status_code == 404
+
+
+def test_api_export_history_lists_jobs_newest_first(sample_video: Path, tmp_path: Path) -> None:
+    app = create_app(initial_video=sample_video)
+    with TestClient(app) as client:
+        assert client.get("/api/exports").json() == {"exports": []}
+        video_id = client.get("/api/videos/current").json()["video"]["video_id"]
+        for name in ("one", "two"):
+            final = _export(
+                client,
+                {"video_id": video_id, "crop": {"x": 0, "y": 0, "w": 160, "h": 90},
+                 "trim": {"start": 0.0, "end": 0.5}, "output_path": str(tmp_path / f"{name}.mp4")},
+            )
+            assert final["status"] == "completed"
+        items = client.get("/api/exports").json()["exports"]
+        assert [Path(i["output_path"]).stem for i in items] == ["two", "one"]
+        assert all(i["label"] == "sample.mp4" and i["output_size"] > 0 and "command" not in i for i in items)

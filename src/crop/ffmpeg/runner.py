@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import shutil
+import time
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -33,6 +34,8 @@ class ExportJob:
     pass_index: int = 0  # zero-based index of the ffmpeg pass currently running
     pass_count: int = 1
     output_size: int | None = None  # bytes, set once the export completes
+    label: str = ""  # source filename shown in the export history
+    created_at: float = field(default_factory=time.time)
     process: asyncio.subprocess.Process | None = field(default=None, repr=False)
     _subscribers: set[asyncio.Queue[dict[str, Any]]] = field(default_factory=set, repr=False)
 
@@ -53,6 +56,8 @@ class ExportJob:
             "pass_index": self.pass_index,
             "pass_count": self.pass_count,
             "output_size": self.output_size,
+            "label": self.label,
+            "created_at": self.created_at,
         }
 
     def subscribe(self) -> asyncio.Queue[dict[str, Any]]:
@@ -272,6 +277,7 @@ class FFmpegRunner:
         target_duration: float,
         *,
         passlog_prefix: Path | None = None,
+        label: str = "",
     ) -> ExportJob:
         """Start an asynchronous export (one or more sequential ffmpeg passes) and return its record.
 
@@ -286,6 +292,7 @@ class FFmpegRunner:
             command=format_commands(argvs),
             target_duration=max(0.05, float(target_duration)),
             pass_count=len(argvs),
+            label=label,
         )
         self.jobs[job_id] = job
         asyncio.create_task(self._run_export_job(job, argvs, passlog_prefix))
@@ -398,6 +405,11 @@ class FFmpegRunner:
             job.speed = value
         elif key == "progress" and value == "end" and job.pass_index == job.pass_count - 1:
             job.progress = 100.0
+
+    def recent_jobs(self, limit: int = 30) -> list[dict[str, Any]]:
+        """Newest-first job snapshots for the export history (command text omitted)."""
+        jobs = sorted(self.jobs.values(), key=lambda job: job.created_at, reverse=True)[:limit]
+        return [{k: v for k, v in job.snapshot().items() if k != "command"} for job in jobs]
 
     async def cancel_export(self, job_id: str) -> ExportJob | None:
         """Cancel an in-flight export job by terminating its ffmpeg process."""

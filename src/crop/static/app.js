@@ -74,6 +74,8 @@ const el = {
   segmentSummary: document.getElementById('segment-summary'),
   segmentList: document.getElementById('segment-list'),
   segmentLayer: document.getElementById('segment-layer'),
+  historyList: document.getElementById('history-list'),
+  historyEmpty: document.getElementById('history-empty'),
   timelineTrack: document.getElementById('timeline-track'),
   timelineThumbs: document.getElementById('timeline-thumbs'),
   timelineWave: document.getElementById('timeline-wave'),
@@ -120,6 +122,7 @@ const state = {
   presets: [],
   applyingPreset: false,
   thumbKey: null,
+  canReveal: false,
   frameFetchController: null,
 };
 
@@ -770,6 +773,83 @@ new ResizeObserver(() => {
   thumbResizeTimer = setTimeout(requestThumbnails, 300);
 }).observe(el.timelineTrack);
 
+// Export history (this session's jobs, newest first)
+async function copyText(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    announce('Path copied');
+  } catch {
+    announce('Could not copy the path');
+  }
+}
+
+async function revealPath(path) {
+  await fetch('/api/reveal', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ path }),
+  });
+}
+
+function historyStatus(item) {
+  if (item.status === 'completed') return item.output_size ? formatSizeKb(item.output_size / 1000) : 'Done';
+  if (item.status === 'running') return `${Math.round(item.progress)}%`;
+  if (item.status === 'failed') return 'Failed';
+  if (item.status === 'cancelled') return 'Cancelled';
+  return 'Queued';
+}
+
+function renderHistory(items) {
+  el.historyEmpty.hidden = items.length > 0;
+  el.historyList.replaceChildren(
+    ...items.map((item) => {
+      const li = document.createElement('li');
+      li.className = `history-item is-${item.status}`;
+
+      const name = document.createElement('span');
+      name.className = 'history-name';
+      name.textContent = item.output_path.split(/[\\/]/).pop();
+      name.title = item.output_path;
+
+      const meta = document.createElement('span');
+      meta.className = 'history-meta tabular';
+      const when = new Date(item.created_at * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+      meta.textContent = `${historyStatus(item)} · ${when}`;
+      if (item.status === 'failed' && item.error) meta.title = item.error;
+
+      const actions = document.createElement('span');
+      actions.className = 'history-actions';
+      if (item.status === 'completed') {
+        const copy = document.createElement('button');
+        copy.type = 'button';
+        copy.className = 'link-button';
+        copy.textContent = 'Copy path';
+        copy.addEventListener('click', () => copyText(item.output_path));
+        actions.append(copy);
+        if (state.canReveal) {
+          const reveal = document.createElement('button');
+          reveal.type = 'button';
+          reveal.className = 'link-button';
+          reveal.textContent = 'Reveal';
+          reveal.addEventListener('click', () => revealPath(item.output_path));
+          actions.append(reveal);
+        }
+      }
+      li.append(name, meta, actions);
+      return li;
+    }),
+  );
+}
+
+async function refreshHistory() {
+  try {
+    const resp = await fetch('/api/exports');
+    renderHistory((await resp.json()).exports || []);
+  } catch {
+    // history is a convenience; ignore transient failures
+  }
+}
+
 // Keep-segments: several ranges concatenated into one output. They override the single trim range.
 function subtractRange(seg, cutStart, cutEnd) {
   if (cutEnd <= seg.start || cutStart >= seg.end) return [seg];
@@ -1065,6 +1145,7 @@ el.btnExport.addEventListener('click', async () => {
     }
 
     state.activeJobId = data.job_id;
+    refreshHistory();
     state.exportEventSource?.close();
     const es = new EventSource(`/api/export/${data.job_id}/progress`);
     state.exportEventSource = es;
@@ -1089,6 +1170,7 @@ el.btnExport.addEventListener('click', async () => {
         el.exportStatusText.textContent = 'Completed';
         const sizeNote = snap.output_size ? ` (${formatSizeKb(snap.output_size / 1000)})` : '';
         showSavedResult('Saved: ', snap.output_path, sizeNote);
+        refreshHistory();
         scrollInspectorToEnd();
         announce('Video export completed');
       } else if (snap.status === 'failed' || snap.status === 'cancelled') {
@@ -1100,6 +1182,7 @@ el.btnExport.addEventListener('click', async () => {
         el.exportStatusText.textContent = snap.status === 'cancelled' ? 'Cancelled' : 'Failed';
         el.exportResult.textContent = snap.error || 'Export did not finish.';
         el.exportResult.className = 'export-result is-error';
+        refreshHistory();
       }
     };
 
@@ -1262,6 +1345,8 @@ async function init() {
       console.error('Could not load presets:', err);
     }
 
+    state.canReveal = Boolean(health.platform?.includes('darwin'));
+    refreshHistory();
     if (!health.platform?.includes('darwin')) {
       el.btnPickLocal.hidden = true;
       el.btnReveal.remove();

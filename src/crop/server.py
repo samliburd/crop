@@ -376,6 +376,9 @@ def create_app(initial_video: Path | None = None) -> Starlette:
             return JSONResponse({"error": str(exc)}, status_code=500)
         return FileResponse(target, media_type=media_type, headers={"Cache-Control": "private, max-age=3600"})
 
+    async def list_exports(_request: Request) -> JSONResponse:
+        return JSONResponse({"exports": runner.recent_jobs()})
+
     async def list_presets(_request: Request) -> JSONResponse:
         return JSONResponse({"presets": list(EXPORT_PRESETS)})
 
@@ -628,6 +631,7 @@ def create_app(initial_video: Path | None = None) -> Starlette:
             argvs,
             target_duration,
             passlog_prefix=passlog_prefix if len(argvs) > 1 else None,
+            label=meta.filename,
         )
         return JSONResponse(job.snapshot(), status_code=202)
 
@@ -686,6 +690,7 @@ def create_app(initial_video: Path | None = None) -> Starlette:
         Route("/api/videos/{video_id}/timeline/{kind}", timeline_image, methods=["GET"]),
         Route("/api/videos/{video_id}/proxy", trigger_proxy, methods=["POST"]),
         Route("/api/videos/{video_id}/proxy", proxy_endpoint, methods=["GET"]),
+        Route("/api/exports", list_exports, methods=["GET"]),
         Route("/api/export/command", preview_command, methods=["POST"]),
         Route("/api/export", start_export, methods=["POST"]),
         Route("/api/export/{job_id}/progress", export_progress, methods=["GET"]),
