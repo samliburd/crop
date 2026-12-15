@@ -131,6 +131,9 @@ const el = {
 
 const state = {
   video: null,
+  outputAuto: true,
+  outputCropped: false,
+  outputToken: 0,
   usingProxy: false,
   usingFrameFallback: false,
   proxyPollTimer: null,
@@ -177,6 +180,7 @@ const cropOverlay = new CropOverlay({
     el.inputY.value = String(crop.y);
     el.inputW.value = String(crop.w);
     el.inputH.value = String(crop.h);
+    syncOutputName();
     scheduleCommandPreview();
   },
   onAnnounce: announce,
@@ -367,10 +371,46 @@ async function startProxyPolling(videoId) {
   }, 800);
 }
 
+// Default output names follow the crop: `<name>_cropped` when cropping, `<name>_N` otherwise.
+// Only auto-managed names are rewritten; once the user types in the field it is theirs.
+function isCropApplied(crop) {
+  const m = state.video?.metadata;
+  if (!m) return false;
+  return crop.x > 0 || crop.y > 0 || crop.w < (m.display_width & ~1) || crop.h < (m.display_height & ~1);
+}
+
+async function syncOutputName() {
+  if (!state.video || !state.outputAuto) return;
+  const cropped = isCropApplied(cropOverlay.crop);
+  if (cropped === state.outputCropped) return;
+  state.outputCropped = cropped;
+  const token = ++state.outputToken;
+  const ext = (el.inputOutput.value.match(/\.[^./\\]+$/) ?? ['.mp4'])[0];
+  try {
+    const resp = await fetch(
+      `/api/videos/${state.video.video_id}/output-suggestion?cropped=${cropped ? 1 : 0}&ext=${encodeURIComponent(ext)}`,
+    );
+    const data = await resp.json();
+    if (!resp.ok || token !== state.outputToken || !state.outputAuto) return;
+    el.inputOutput.value = data.output_path;
+    autoResizeOutputPath();
+    scheduleCommandPreview();
+  } catch {
+    // keep the current name
+  }
+}
+
+el.inputOutput.addEventListener('input', () => {
+  state.outputAuto = false;
+});
+
 function loadVideoEntry(entry) {
   clearInterval(state.proxyPollTimer);
   state.proxyPollTimer = null;
   state.video = entry;
+  state.outputAuto = true;
+  state.outputCropped = false;
+  state.outputToken += 1;
   el.tonemapRow.hidden = !entry.metadata.hdr;
   state.usingProxy = false;
   state.usingFrameFallback = false;

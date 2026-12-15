@@ -227,6 +227,11 @@ def normalize_crop(
     return CropSpec(x=x, y=y, w=w, h=h)
 
 
+def crop_is_full_frame(crop: CropSpec, frame_width: int, frame_height: int) -> bool:
+    """True when the (normalized) crop covers the whole frame, so no `crop` filter is needed."""
+    return crop.x == 0 and crop.y == 0 and crop.w == frame_width and crop.h == frame_height
+
+
 def crop_from_percent(pct: dict[str, Any], frame_width: int, frame_height: int) -> CropSpec:
     """Convert a crop expressed as 0..100 percentages of the frame into pixel coordinates."""
     def px(key: str, total: int, default: float) -> int:
@@ -343,9 +348,12 @@ HDR_TONEMAP_FILTERS = (
 SDR_COLOR_ARGS = ("-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv")
 
 
-def build_video_chain(crop: CropSpec, opts: ExportOptions, *, hdr: bool = False) -> str:
-    """Comma-joined video filters for MP4/WebM: crop, [tone-map], orientation, scale, speed, fps."""
-    stages = [f"crop={crop.w}:{crop.h}:{crop.x}:{crop.y}"]
+def build_video_chain(crop: CropSpec | None, opts: ExportOptions, *, hdr: bool = False) -> str:
+    """Comma-joined video filters for MP4/WebM: [crop], [tone-map], orientation, scale, speed, fps.
+
+    `crop=None` means the whole frame, so the crop stage is omitted.
+    """
+    stages = [f"crop={crop.w}:{crop.h}:{crop.x}:{crop.y}"] if crop is not None else []
     if hdr:
         stages.extend(HDR_TONEMAP_FILTERS)
     stages.extend(_orientation_filters(opts))
@@ -391,9 +399,10 @@ def _concat_graph(cut: Sequence[TrimSpec], want_video: bool, want_audio: bool) -
     return ";".join(parts)
 
 
-def build_gif_filter_complex(crop: CropSpec, options: ExportOptions, *, cut: Sequence[TrimSpec] = ()) -> str:
-    """Build the crop + palettegen/paletteuse filter graph for GIF export (pure)."""
-    stages = [f"crop={crop.w}:{crop.h}:{crop.x}:{crop.y}", *_orientation_filters(options)]
+def build_gif_filter_complex(crop: CropSpec | None, options: ExportOptions, *, cut: Sequence[TrimSpec] = ()) -> str:
+    """Build the [crop] + palettegen/paletteuse filter graph for GIF export (pure)."""
+    stages = [f"crop={crop.w}:{crop.h}:{crop.x}:{crop.y}"] if crop is not None else []
+    stages.extend(_orientation_filters(options))
     denoise = GIF_DENOISE_FILTERS[options.gif_denoise]
     if denoise:
         # Before fps/scale so the filter sees every source frame at full resolution.
@@ -488,6 +497,7 @@ class _Context:
     keep_audio: bool
     achain: str
     hdr: bool = False  # tone-map to SDR in the video chain
+    crop_active: bool = True  # False when the crop covers the whole frame (no crop filter)
 
 
 def _context(
@@ -515,6 +525,7 @@ def _context(
         keep_audio=has_audio and opts.audio_mode != "mute" and not is_gif,
         achain="" if is_gif else build_audio_chain(opts.speed),
         hdr=source_hdr and opts.tonemap and opts.output_format in {"video", "webm"},
+        crop_active=not crop_is_full_frame(norm_crop, frame_width, frame_height),
     )
 
 
@@ -630,7 +641,7 @@ def build_export_command(
         cmd.extend(["-i", str(source)])
         cmd.extend(
             [
-                "-filter_complex", build_gif_filter_complex(ctx.crop, opts, cut=ctx.cut),
+                "-filter_complex", build_gif_filter_complex(ctx.crop if ctx.crop_active else None, opts, cut=ctx.cut),
                 "-map", "[out]", "-loop", "0", str(output),
             ]
         )
@@ -638,7 +649,7 @@ def build_export_command(
 
     cmd.extend(
         _input_and_filter_args(
-            source, ctx.cut, ctx.clip_duration, build_video_chain(ctx.crop, opts, hdr=ctx.hdr), ctx.achain,
+            source, ctx.cut, ctx.clip_duration, build_video_chain(ctx.crop if ctx.crop_active else None, opts, hdr=ctx.hdr), ctx.achain,
             want_video=True, keep_audio=ctx.keep_audio, input_side_t=opts.speed != 1.0,
         )
     )
@@ -728,7 +739,7 @@ def build_webm_commands(
     audio_args = ["-c:a", "libopus", "-b:a", f"{WEBM_AUDIO_KBPS}k"]
     return _two_pass_commands(
         source, output, ctx, opts,
-        vchain=build_video_chain(ctx.crop, opts, hdr=ctx.hdr), codec_args=codec_args, audio_args=audio_args,
+        vchain=build_video_chain(ctx.crop if ctx.crop_active else None, opts, hdr=ctx.hdr), codec_args=codec_args, audio_args=audio_args,
         include_progress=include_progress, passlog_prefix=passlog_prefix,
     )
 
@@ -766,7 +777,7 @@ def build_x264_size_commands(
     audio_args = _aac_args(opts, SIZE_MODE_AAC_KBPS)
     return _two_pass_commands(
         source, output, ctx, opts,
-        vchain=build_video_chain(ctx.crop, opts, hdr=ctx.hdr), codec_args=codec_args, audio_args=audio_args,
+        vchain=build_video_chain(ctx.crop if ctx.crop_active else None, opts, hdr=ctx.hdr), codec_args=codec_args, audio_args=audio_args,
         include_progress=include_progress, passlog_prefix=passlog_prefix,
     )
 

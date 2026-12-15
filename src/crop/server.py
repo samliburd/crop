@@ -27,6 +27,7 @@ from crop.ffmpeg.command import (
     EXPORT_PRESETS,
     build_cropdetect_command,
     crop_from_percent,
+    crop_is_full_frame,
     build_snapshot_command,
     build_thumbnail_strip_command,
     build_waveform_command,
@@ -40,7 +41,7 @@ from crop.ffmpeg.command import (
 )
 from crop.ffmpeg.probe import ProbeError, async_probe_payload, async_probe_video, build_media_report
 from crop.ffmpeg.runner import BatchItem, FFmpegRunner, detect_available_encoders
-from crop.registry import VideoEntry, VideoRegistry, sanitize_filename
+from crop.registry import VideoEntry, VideoRegistry, sanitize_filename, suggest_output_path
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 CHUNK_SIZE = 64 * 1024
@@ -234,10 +235,16 @@ def _parse_export_payload(
     return crop, trim, segments, options, output_path
 
 
-def _unique_path(directory: Path, stem: str, suffix: str, reserved: set[Path] | None = None) -> Path:
-    """Pick `<stem><suffix>`, `<stem>_2<suffix>`, ... that neither exists nor is already reserved."""
+def _unique_path(
+    directory: Path, stem: str, suffix: str, reserved: set[Path] | None = None, *, numbered: bool = False
+) -> Path:
+    """Pick `<stem><suffix>`, `<stem>_2<suffix>`, ... that neither exists nor is already reserved.
+
+    With `numbered`, every candidate carries an index (`<stem>_1<suffix>`, `<stem>_2<suffix>`, ...).
+    """
     taken = reserved or set()
-    candidate = directory / f"{stem}{suffix}"
+    index = 1 if numbered else 2
+    candidate = directory / (f"{stem}_{index}{suffix}" if numbered else f"{stem}{suffix}")
     index = 2
     while candidate.exists() or candidate in taken:
         candidate = directory / f"{stem}_{index}{suffix}"
@@ -345,6 +352,19 @@ def create_app(initial_video: Path | None = None) -> Starlette:
             {"crop": {"x": norm.x, "y": norm.y, "w": norm.w, "h": norm.h}, "borders_found": not full}
         )
 
+    async def output_suggestion(request: Request) -> JSONResponse:
+        """Collision-free default output path for a cropped (`_cropped`) or uncropped (`_N`) export."""
+        entry = registry.get(request.path_params["video_id"])
+        if entry is None:
+            return JSONResponse({"error": "Video not found"}, status_code=404)
+        ext = request.query_params.get("ext") or ".mp4"
+        if not re.fullmatch(r"\.[A-Za-z0-9]{1,5}", ext):
+            return JSONResponse({"error": "Invalid extension"}, status_code=400)
+        cropped = request.query_params.get("cropped") == "1"
+        stem = Path(entry.metadata.filename).stem or "video"
+        target = suggest_output_path(entry.default_output_path.parent, stem, ext, cropped=cropped)
+        return JSONResponse({"output_path": str(target)})
+
     async def media_report(request: Request) -> JSONResponse:
         """MediaInfo-style detail sections for the info dialog's advanced view."""
         entry = registry.get(request.path_params["video_id"])
@@ -429,8 +449,13 @@ def create_app(initial_video: Path | None = None) -> Starlette:
             try:
                 meta = await async_probe_video(path)
                 crop = crop_from_percent(crop_pct, meta.display_width, meta.display_height)
+                full = crop_is_full_frame(
+                    normalize_crop(crop, meta.display_width, meta.display_height, even_snap=True),
+                    meta.display_width, meta.display_height,
+                )
                 output = _unique_path(
-                    path.parent, f"{path.stem}_cropped", forced_output_suffix(options) or ".mp4", reserved
+                    path.parent, path.stem if full else f"{path.stem}_cropped",
+                    forced_output_suffix(options) or ".mp4", reserved, numbered=full,
                 )
                 reserved.add(output)
                 passlog_prefix = runner.cache_dir / f"{uuid.uuid4().hex[:10]}_2pass"
@@ -781,6 +806,7 @@ def create_app(initial_video: Path | None = None) -> Starlette:
         Route("/api/videos/{video_id}/snapshot", save_snapshot, methods=["POST"]),
         Route("/api/videos/{video_id}/cropdetect", detect_crop, methods=["POST"]),
         Route("/api/videos/{video_id}/report", media_report, methods=["GET"]),
+        Route("/api/videos/{video_id}/output-suggestion", output_suggestion, methods=["GET"]),
         Route("/api/videos/{video_id}/timeline/{kind}", timeline_image, methods=["GET"]),
         Route("/api/videos/{video_id}/proxy", trigger_proxy, methods=["POST"]),
         Route("/api/videos/{video_id}/proxy", proxy_endpoint, methods=["GET"]),

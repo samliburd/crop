@@ -450,11 +450,14 @@ def test_web_safe_flags_and_hdr_tonemap() -> None:
     for flag, value in (("-map_metadata", "-1"), ("-map_chapters", "-1")):
         assert cmd[cmd.index(flag) + 1] == value
     assert "-sn" in cmd and "-dn" in cmd and "-colorspace" not in cmd
-    assert "zscale" not in cmd[cmd.index("-vf") + 1]
+    assert "-vf" not in cmd  # full-frame crop and nothing else: no filter chain at all
 
-    hdr = build_export_command(Path("in.mp4"), Path("out.mp4"), source_hdr=True, **kw)
+    cropped = dict(kw, crop=CropSpec(10, 20, 1280, 720))
+    hdr = build_export_command(Path("in.mp4"), Path("out.mp4"), source_hdr=True, **cropped)
     vf = hdr[hdr.index("-vf") + 1]
-    assert vf.startswith("crop=1920:1080:0:0," + ",".join(HDR_TONEMAP_FILTERS))
+    assert vf.startswith("crop=1280:720:10:20," + ",".join(HDR_TONEMAP_FILTERS))
+    hdr_full = build_export_command(Path("in.mp4"), Path("o.mp4"), source_hdr=True, **kw)
+    assert hdr_full[hdr_full.index("-vf") + 1].startswith("zscale=")
     assert hdr[hdr.index("-color_trc") + 1] == "bt709" and hdr[hdr.index("-color_range") + 1] == "tv"
 
     off = build_export_command(
@@ -497,3 +500,34 @@ def test_media_report_sections() -> None:
     assert "HDR" in video
     assert is_hdr_stream({"color_transfer": "arib-std-b67"})
     assert not is_hdr_stream({"color_transfer": "bt709", "color_primaries": "bt709"})
+
+
+def test_full_frame_crop_is_omitted_and_output_names() -> None:
+    from crop.ffmpeg.command import crop_is_full_frame
+    from crop.registry import suggest_output_path
+
+    kw = dict(frame_width=1280, frame_height=720, duration=10.0, has_audio=False)
+    full = build_export_command(
+        Path("in.mp4"), Path("out.mp4"), crop=CropSpec(0, 0, 1280, 720), options=ExportOptions(max_dimension=640), **kw
+    )
+    assert "crop=" not in full[full.index("-vf") + 1]
+    gif = build_export_command(
+        Path("in.mp4"), Path("o.gif"), crop=CropSpec(0, 0, 1280, 720), options=ExportOptions(output_format="gif"), **kw
+    )
+    assert "crop=" not in gif[gif.index("-filter_complex") + 1]
+    part = build_export_command(Path("in.mp4"), Path("out.mp4"), crop=CropSpec(0, 0, 640, 720), **kw)
+    assert part[part.index("-vf") + 1] == "crop=640:720:0:0"
+    assert crop_is_full_frame(CropSpec(0, 0, 1280, 720), 1280, 720)
+    assert not crop_is_full_frame(CropSpec(0, 0, 1280, 720), 1281, 720)  # odd source: even-snap crop is real
+
+
+def test_suggest_output_path_naming(tmp_path: Path) -> None:
+    from crop.registry import suggest_output_path
+
+    assert suggest_output_path(tmp_path, "clip").name == "clip_1.mp4"
+    (tmp_path / "clip_1.mp4").touch()
+    assert suggest_output_path(tmp_path, "clip").name == "clip_2.mp4"
+    assert suggest_output_path(tmp_path, "clip", cropped=True).name == "clip_cropped.mp4"
+    (tmp_path / "clip_cropped.mp4").touch()
+    assert suggest_output_path(tmp_path, "clip", ".webm", cropped=True).name == "clip_cropped.webm"
+    assert suggest_output_path(tmp_path, "clip", cropped=True).name == "clip_cropped_2.mp4"

@@ -23,16 +23,26 @@ def sanitize_filename(name: str) -> str:
     return cleaned or "video.mp4"
 
 
-def suggest_output_path(directory: Path, stem: str, ext: str = ".mp4") -> Path:
-    """Choose a non-colliding `<stem>_cropped.mp4` output path inside `directory`."""
-    safe_stem = stem or "video"
-    candidate = directory / f"{safe_stem}_cropped{ext}"
-    if not candidate.exists():
-        return candidate
+def suggest_output_path(directory: Path, stem: str, ext: str = ".mp4", *, cropped: bool = False) -> Path:
+    """Choose a non-colliding output path inside `directory`.
 
-    index = 2
+    Cropped exports use `<stem>_cropped<ext>`, `<stem>_cropped_2<ext>`, ...; uncropped ones
+    (trim, format or size changes only) use `<stem>_1<ext>`, `<stem>_2<ext>`, ...
+    """
+    safe_stem = stem or "video"
+    if cropped:
+        candidate = directory / f"{safe_stem}_cropped{ext}"
+        if not candidate.exists():
+            return candidate
+        index = 2
+        while True:
+            numbered = directory / f"{safe_stem}_cropped_{index}{ext}"
+            if not numbered.exists():
+                return numbered
+            index += 1
+    index = 1
     while True:
-        numbered = directory / f"{safe_stem}_cropped_{index}{ext}"
+        numbered = directory / f"{safe_stem}_{index}{ext}"
         if not numbered.exists():
             return numbered
         index += 1

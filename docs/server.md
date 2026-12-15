@@ -90,11 +90,12 @@ sequenceDiagram
 | `GET /api/presets` | None | `200` `{ presets }` from `EXPORT_PRESETS`. |
 | `POST /api/videos/{video_id}/snapshot` | Export payload (crop) + `t` | Writes a cropped PNG next to the source (unique `_frame_<n>` name) and returns `{ output_path }`. |
 | `GET /api/videos/{video_id}/report` | None | MediaInfo-style sections (`General`, `Video`, `Audio`, `Text`, `Other`, `Menu`) from a fresh `ffprobe -show_format -show_streams -show_chapters`, built by the pure `build_media_report()`. Uploads show only their filename. |
+| `GET /api/videos/{video_id}/output-suggestion` | Query `cropped=0|1`, `ext` | `{ output_path }`: collision-free default name for a cropped or uncropped export. |
 | `POST /api/videos/{video_id}/cropdetect` | None | Runs `cropdetect`; returns `{ crop }` or `{ crop: null }` when no borders are found. |
 | `GET /api/videos/{video_id}/timeline/thumbnails` | Query `tiles`, `aspect` | `image/jpeg` thumbnail strip (height `THUMB_HEIGHT = 36`), cached in `cache_dir`. |
 | `GET /api/videos/{video_id}/timeline/waveform` | Query `w` | `image/png` waveform, cached in `cache_dir`; `404` when the video has no audio. |
 | `GET /api/exports` | None | `200` `{ exports }` recent jobs from this session, newest first (history panel). |
-| `POST /api/batch` | JSON `{ paths, crop_percent, options, ... }` | `202` batch snapshot. Same settings for every file, crop as percent of each frame, full clips, unique `<stem>_cropped[_N]` outputs next to each source. |
+| `POST /api/batch` | JSON `{ paths, crop_percent, options, ... }` | `202` batch snapshot. Same settings for every file, crop as percent of each frame, full clips, unique outputs (`<stem>_cropped[_N]` with a crop, `<stem>_N` without) next to each source. |
 | `GET /api/batch/{batch_id}` | Path `batch_id` | `200` batch snapshot with per-item status and output size. |
 | `POST /api/batch/{batch_id}/cancel` | Path `batch_id` | Cancels the running item and skips the queued ones. |
 | `POST /api/reveal` | JSON `{ path }` | Runs `open -R <path>` on macOS (`501` on other OSes, `404` if missing). |
