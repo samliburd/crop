@@ -82,6 +82,35 @@ class ExportJob:
                 queue.put_nowait(payload)
 
 
+TERMINAL_STATUSES = frozenset({"completed", "failed", "cancelled"})
+
+
+@dataclass(slots=True)
+class BatchItem:
+    """One queued batch export; `argvs` is None when the item already failed during setup."""
+
+    job: ExportJob
+    argvs: list[list[str]] | None
+    passlog_prefix: Path | None = None
+
+
+@dataclass(slots=True)
+class Batch:
+    """A sequential queue of export jobs sharing one set of settings."""
+
+    batch_id: str
+    jobs: list[ExportJob]
+    task: asyncio.Task[None] | None = field(default=None, repr=False)
+
+    def snapshot(self) -> dict[str, Any]:
+        """Return a JSON-serializable snapshot (job command text omitted)."""
+        return {
+            "batch_id": self.batch_id,
+            "done": all(job.status in TERMINAL_STATUSES for job in self.jobs),
+            "jobs": [{k: v for k, v in job.snapshot().items() if k != "command"} for job in self.jobs],
+        }
+
+
 def detect_available_encoders() -> list[str]:
     """Check which supported H.264/HEVC encoders exist in the local ffmpeg binary."""
     if shutil.which("ffmpeg") is None:
@@ -114,6 +143,7 @@ class FFmpegRunner:
         self.proxy_tasks: dict[str, asyncio.Task[Path]] = {}
         self.proxy_errors: dict[str, str] = {}
         self.artifact_tasks: dict[str, asyncio.Task[Path]] = {}
+        self.batches: dict[str, Batch] = {}
 
     async def run_command(self, argv: list[str]) -> tuple[int, bytes, bytes]:
         """Run one short ffmpeg command to completion; return (exit code, stdout, stderr)."""
@@ -269,6 +299,28 @@ class FFmpegRunner:
         self.proxy_paths[video_id] = target
         return target
 
+    def register_job(
+        self,
+        video_id: str,
+        output_path: Path,
+        argvs: list[list[str]],
+        target_duration: float,
+        *,
+        label: str = "",
+    ) -> ExportJob:
+        """Create and record a queued export job without starting it."""
+        job = ExportJob(
+            job_id=uuid.uuid4().hex[:10],
+            video_id=video_id,
+            output_path=output_path,
+            command=format_commands(argvs),
+            target_duration=max(0.05, float(target_duration)),
+            pass_count=max(1, len(argvs)),
+            label=label,
+        )
+        self.jobs[job.job_id] = job
+        return job
+
     def start_export(
         self,
         video_id: str,
@@ -283,20 +335,34 @@ class FFmpegRunner:
 
         `passlog_prefix`, when given, names two-pass stats files that are deleted afterwards.
         """
-        job_id = uuid.uuid4().hex[:10]
         output_path.parent.mkdir(parents=True, exist_ok=True)
-        job = ExportJob(
-            job_id=job_id,
-            video_id=video_id,
-            output_path=output_path,
-            command=format_commands(argvs),
-            target_duration=max(0.05, float(target_duration)),
-            pass_count=len(argvs),
-            label=label,
-        )
-        self.jobs[job_id] = job
+        job = self.register_job(video_id, output_path, argvs, target_duration, label=label)
         asyncio.create_task(self._run_export_job(job, argvs, passlog_prefix))
         return job
+
+    def start_batch(self, items: list[BatchItem]) -> Batch:
+        """Run the items one after another in the background and return the batch record."""
+        batch = Batch(batch_id=uuid.uuid4().hex[:10], jobs=[item.job for item in items])
+        self.batches[batch.batch_id] = batch
+        batch.task = asyncio.create_task(self._run_batch(items))
+        return batch
+
+    async def _run_batch(self, items: list[BatchItem]) -> None:
+        for item in items:
+            if item.argvs is None or item.job.status != "queued":
+                continue  # failed during setup, or cancelled while waiting
+            item.job.output_path.parent.mkdir(parents=True, exist_ok=True)
+            await self._run_export_job(item.job, item.argvs, item.passlog_prefix)
+
+    async def cancel_batch(self, batch_id: str) -> Batch | None:
+        """Cancel every unfinished job in a batch."""
+        batch = self.batches.get(batch_id)
+        if batch is None:
+            return None
+        for job in batch.jobs:
+            if job.status not in TERMINAL_STATUSES:
+                await self.cancel_export(job.job_id)
+        return batch
 
     async def _run_pass(self, job: ExportJob, argv: list[str]) -> tuple[int, str]:
         """Run a single ffmpeg pass, streaming progress; return (exit code, stderr text)."""
@@ -447,6 +513,9 @@ class FFmpegRunner:
 
     async def shutdown(self) -> None:
         """Cancel all running background proxy and export tasks on server shutdown."""
+        for batch in self.batches.values():
+            if batch.task is not None and not batch.task.done():
+                batch.task.cancel()
         for task in [*self.proxy_tasks.values(), *self.artifact_tasks.values()]:
             if not task.done():
                 task.cancel()

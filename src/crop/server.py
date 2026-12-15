@@ -26,6 +26,7 @@ from crop.ffmpeg.command import (
     TrimSpec,
     EXPORT_PRESETS,
     build_cropdetect_command,
+    crop_from_percent,
     build_snapshot_command,
     build_thumbnail_strip_command,
     build_waveform_command,
@@ -38,7 +39,7 @@ from crop.ffmpeg.command import (
     normalize_crop,
 )
 from crop.ffmpeg.probe import ProbeError, async_probe_video
-from crop.ffmpeg.runner import FFmpegRunner, detect_available_encoders
+from crop.ffmpeg.runner import BatchItem, FFmpegRunner, detect_available_encoders
 from crop.registry import VideoEntry, VideoRegistry, sanitize_filename
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -160,6 +161,33 @@ def _range_file_response(request: Request, file_path: Path) -> Response:
     )
 
 
+def _parse_options(payload: dict[str, Any]) -> ExportOptions:
+    """Build validated `ExportOptions` from an export/batch payload (raises ValueError)."""
+    return ExportOptions(
+        encoder=payload.get("encoder", "libx264"),
+        crf=int(payload.get("crf", 18)),
+        preset=str(payload.get("preset", "medium")),
+        audio_mode=payload.get("audio_mode", "copy"),
+        even_snap=bool(payload.get("even_snap", True)),
+        overwrite=bool(payload.get("overwrite", False)),
+        output_format=payload.get("output_format", "video"),
+        gif_max_dimension=int(payload.get("gif_max_dimension", 480)),
+        gif_fps=float(payload.get("gif_fps", 15)),
+        gif_speed=float(payload.get("gif_speed", 1)),
+        gif_denoise=str(payload.get("gif_denoise", "off")),
+        webm_target_kb=int(payload.get("webm_target_kb", 4000)),
+        max_dimension=int(payload.get("max_dimension", 0)),
+        speed=float(payload.get("speed", 1)),
+        fps=float(payload.get("fps", 0)),
+        rotate=int(payload.get("rotate", 0)),
+        flip_h=bool(payload.get("flip_h", False)),
+        flip_v=bool(payload.get("flip_v", False)),
+        rate_mode=str(payload.get("rate_mode", "crf")),
+        video_target_kb=int(payload.get("video_target_kb", 8000)),
+        audio_format=str(payload.get("audio_format", "mp3")),
+    )
+
+
 def _parse_export_payload(
     payload: dict[str, Any],
     entry: VideoEntry,
@@ -187,29 +215,7 @@ def _parse_export_payload(
             if isinstance(seg, dict) and seg.get("start") is not None and seg.get("end") is not None
         ]
 
-    options = ExportOptions(
-        encoder=payload.get("encoder", "libx264"),
-        crf=int(payload.get("crf", 18)),
-        preset=str(payload.get("preset", "medium")),
-        audio_mode=payload.get("audio_mode", "copy"),
-        even_snap=bool(payload.get("even_snap", True)),
-        overwrite=bool(payload.get("overwrite", False)),
-        output_format=payload.get("output_format", "video"),
-        gif_max_dimension=int(payload.get("gif_max_dimension", 480)),
-        gif_fps=float(payload.get("gif_fps", 15)),
-        gif_speed=float(payload.get("gif_speed", 1)),
-        gif_denoise=str(payload.get("gif_denoise", "off")),
-        webm_target_kb=int(payload.get("webm_target_kb", 4000)),
-        max_dimension=int(payload.get("max_dimension", 0)),
-        speed=float(payload.get("speed", 1)),
-        fps=float(payload.get("fps", 0)),
-        rotate=int(payload.get("rotate", 0)),
-        flip_h=bool(payload.get("flip_h", False)),
-        flip_v=bool(payload.get("flip_v", False)),
-        rate_mode=str(payload.get("rate_mode", "crf")),
-        video_target_kb=int(payload.get("video_target_kb", 8000)),
-        audio_format=str(payload.get("audio_format", "mp3")),
-    )
+    options = _parse_options(payload)
 
     raw_output = str(payload.get("output_path") or "").strip()
     output_path = Path(raw_output).expanduser() if raw_output else entry.default_output_path
@@ -375,6 +381,73 @@ def create_app(initial_video: Path | None = None) -> Starlette:
         except RuntimeError as exc:
             return JSONResponse({"error": str(exc)}, status_code=500)
         return FileResponse(target, media_type=media_type, headers={"Cache-Control": "private, max-age=3600"})
+
+    def _failed_batch_job(path: Path, message: str) -> BatchItem:
+        job = runner.register_job("", path, [], 0.05, label=path.name)
+        job.status = "failed"
+        job.error = message
+        return BatchItem(job=job, argvs=None)
+
+    async def start_batch(request: Request) -> JSONResponse:
+        try:
+            payload = await request.json()
+        except json.JSONDecodeError:
+            return JSONResponse({"error": "Invalid JSON body"}, status_code=400)
+
+        raw_paths = payload.get("paths")
+        paths = [str(p).strip() for p in raw_paths if str(p).strip()] if isinstance(raw_paths, list) else []
+        if not paths:
+            return JSONResponse({"error": "Add at least one video path"}, status_code=400)
+        if len(paths) > 200:
+            return JSONResponse({"error": "A batch is limited to 200 files"}, status_code=400)
+        try:
+            options = _parse_options({**payload, "overwrite": False})
+        except (ValueError, TypeError) as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
+        crop_pct = payload.get("crop_pct") if isinstance(payload.get("crop_pct"), dict) else {}
+
+        items: list[BatchItem] = []
+        reserved: set[Path] = set()
+        for raw in paths:
+            path = Path(raw).expanduser().resolve()
+            try:
+                meta = await async_probe_video(path)
+                crop = crop_from_percent(crop_pct, meta.display_width, meta.display_height)
+                output = _unique_path(
+                    path.parent, f"{path.stem}_cropped", forced_output_suffix(options) or ".mp4", reserved
+                )
+                reserved.add(output)
+                passlog_prefix = runner.cache_dir / f"{uuid.uuid4().hex[:10]}_2pass"
+                argvs = build_export_commands(
+                    meta.path, output,
+                    frame_width=meta.display_width, frame_height=meta.display_height,
+                    duration=meta.duration, has_audio=meta.has_audio, crop=crop,
+                    options=options, include_progress=True, passlog_prefix=str(passlog_prefix),
+                )
+            except (ProbeError, ValueError) as exc:
+                items.append(_failed_batch_job(path, str(exc)))
+                continue
+            job = runner.register_job(
+                "", output, argvs,
+                export_output_duration(duration=meta.duration, trim=None, segments=None, options=options),
+                label=meta.filename,
+            )
+            items.append(BatchItem(job=job, argvs=argvs, passlog_prefix=passlog_prefix if len(argvs) > 1 else None))
+
+        batch = runner.start_batch(items)
+        return JSONResponse(batch.snapshot(), status_code=202)
+
+    async def get_batch(request: Request) -> JSONResponse:
+        batch = runner.batches.get(request.path_params["batch_id"])
+        if batch is None:
+            return JSONResponse({"error": "Batch not found"}, status_code=404)
+        return JSONResponse(batch.snapshot())
+
+    async def cancel_batch(request: Request) -> JSONResponse:
+        batch = await runner.cancel_batch(request.path_params["batch_id"])
+        if batch is None:
+            return JSONResponse({"error": "Batch not found"}, status_code=404)
+        return JSONResponse(batch.snapshot())
 
     async def list_exports(_request: Request) -> JSONResponse:
         return JSONResponse({"exports": runner.recent_jobs()})
@@ -690,6 +763,9 @@ def create_app(initial_video: Path | None = None) -> Starlette:
         Route("/api/videos/{video_id}/timeline/{kind}", timeline_image, methods=["GET"]),
         Route("/api/videos/{video_id}/proxy", trigger_proxy, methods=["POST"]),
         Route("/api/videos/{video_id}/proxy", proxy_endpoint, methods=["GET"]),
+        Route("/api/batch", start_batch, methods=["POST"]),
+        Route("/api/batch/{batch_id}", get_batch, methods=["GET"]),
+        Route("/api/batch/{batch_id}/cancel", cancel_batch, methods=["POST"]),
         Route("/api/exports", list_exports, methods=["GET"]),
         Route("/api/export/command", preview_command, methods=["POST"]),
         Route("/api/export", start_export, methods=["POST"]),

@@ -74,6 +74,14 @@ const el = {
   segmentSummary: document.getElementById('segment-summary'),
   segmentList: document.getElementById('segment-list'),
   segmentLayer: document.getElementById('segment-layer'),
+  btnBatch: document.getElementById('btn-batch'),
+  batchDialog: document.getElementById('batch-dialog'),
+  batchPaths: document.getElementById('batch-paths'),
+  batchList: document.getElementById('batch-list'),
+  batchError: document.getElementById('batch-error'),
+  btnBatchStart: document.getElementById('btn-batch-start'),
+  btnBatchCancel: document.getElementById('btn-batch-cancel'),
+  btnBatchClose: document.getElementById('btn-batch-close'),
   historyList: document.getElementById('history-list'),
   historyEmpty: document.getElementById('history-empty'),
   timelineTrack: document.getElementById('timeline-track'),
@@ -123,6 +131,8 @@ const state = {
   applyingPreset: false,
   thumbKey: null,
   canReveal: false,
+  batchId: null,
+  batchTimer: null,
   frameFetchController: null,
 };
 
@@ -380,11 +390,9 @@ function loadVideoEntry(entry) {
   scheduleCommandPreview();
 }
 
-function buildExportPayload() {
+// Settings that describe *how* to encode; shared by single exports and batch exports.
+function buildOptionsPayload() {
   return {
-    video_id: state.video.video_id,
-    crop: { ...cropOverlay.crop },
-    trim: { start: trimBar.trimStart, end: trimBar.trimEnd },
     encoder: el.selectEncoder.value,
     crf: Number(el.inputCrf.value),
     audio_mode: el.selectAudio.value,
@@ -405,6 +413,15 @@ function buildExportPayload() {
     rotate: Number(el.selectRotate.value) || 0,
     flip_h: el.chkFlipH.checked,
     flip_v: el.chkFlipV.checked,
+  };
+}
+
+function buildExportPayload() {
+  return {
+    ...buildOptionsPayload(),
+    video_id: state.video.video_id,
+    crop: { ...cropOverlay.crop },
+    trim: { start: trimBar.trimStart, end: trimBar.trimEnd },
     segments: state.segments.map((seg) => ({ ...seg })),
     output_path: el.inputOutput.value.trim(),
   };
@@ -849,6 +866,114 @@ async function refreshHistory() {
     // history is a convenience; ignore transient failures
   }
 }
+
+// Batch export: same settings for many files, crop expressed as percentages of each frame
+function batchCropPercent() {
+  if (!state.video) return { x: 0, y: 0, w: 100, h: 100 };
+  const { display_width: dw, display_height: dh } = state.video.metadata;
+  const { x, y, w, h } = cropOverlay.crop;
+  return { x: (x / dw) * 100, y: (y / dh) * 100, w: (w / dw) * 100, h: (h / dh) * 100 };
+}
+
+function renderBatch(snapshot) {
+  el.batchList.hidden = false;
+  el.batchList.replaceChildren(
+    ...snapshot.jobs.map((job) => {
+      const li = document.createElement('li');
+      li.className = `batch-item is-${job.status}`;
+      const name = document.createElement('span');
+      name.className = 'batch-name';
+      name.textContent = job.label || job.output_path.split(/[\\/]/).pop();
+      const status = document.createElement('span');
+      status.className = 'batch-status tabular';
+      const detail =
+        job.status === 'running'
+          ? `${Math.round(job.progress)}%`
+          : job.status === 'failed'
+            ? `Failed: ${job.error || 'unknown error'}`
+            : job.status === 'completed'
+              ? `Done${job.output_size ? ` (${formatSizeKb(job.output_size / 1000)})` : ''}`
+              : job.status[0].toUpperCase() + job.status.slice(1);
+      status.textContent = detail;
+      li.append(name, status);
+      return li;
+    }),
+  );
+}
+
+function setBatchRunning(running) {
+  el.btnBatchStart.disabled = running;
+  el.btnBatchCancel.hidden = !running;
+  el.batchPaths.disabled = running;
+}
+
+async function pollBatch() {
+  if (!state.batchId) return;
+  try {
+    const resp = await fetch(`/api/batch/${state.batchId}`);
+    const snapshot = await resp.json();
+    if (!resp.ok) throw new Error(snapshot.error || 'Batch lookup failed');
+    renderBatch(snapshot);
+    if (snapshot.done) {
+      state.batchId = null;
+      setBatchRunning(false);
+      refreshHistory();
+      const failed = snapshot.jobs.filter((job) => job.status === 'failed').length;
+      announce(failed ? `Batch finished with ${failed} failed` : 'Batch finished');
+      return;
+    }
+  } catch (err) {
+    showBatchError(err.message || String(err));
+    state.batchId = null;
+    setBatchRunning(false);
+    return;
+  }
+  state.batchTimer = setTimeout(pollBatch, 700);
+}
+
+function showBatchError(message) {
+  el.batchError.hidden = !message;
+  el.batchError.textContent = message || '';
+}
+
+el.btnBatch.addEventListener('click', () => {
+  if (!state.batchId && !el.batchPaths.value.trim() && state.video?.source_path) {
+    el.batchPaths.value = state.video.source_path;
+  }
+  el.batchDialog.show();
+});
+
+el.btnBatchClose.addEventListener('click', () => el.batchDialog.close());
+
+el.btnBatchStart.addEventListener('click', async () => {
+  showBatchError('');
+  const paths = el.batchPaths.value.split('\n').map((line) => line.trim()).filter(Boolean);
+  if (!paths.length) {
+    showBatchError('Add at least one video path.');
+    return;
+  }
+  setBatchRunning(true);
+  try {
+    const resp = await fetch('/api/batch', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...buildOptionsPayload(), paths, crop_pct: batchCropPercent() }),
+    });
+    const data = await resp.json();
+    if (!resp.ok) throw new Error(data.error || 'Could not start the batch');
+    state.batchId = data.batch_id;
+    renderBatch(data);
+    pollBatch();
+  } catch (err) {
+    showBatchError(err.message || String(err));
+    setBatchRunning(false);
+  }
+});
+
+el.btnBatchCancel.addEventListener('click', async () => {
+  if (!state.batchId) return;
+  await fetch(`/api/batch/${state.batchId}/cancel`, { method: 'POST' });
+});
 
 // Keep-segments: several ranges concatenated into one output. They override the single trim range.
 function subtractRange(seg, cutStart, cutEnd) {

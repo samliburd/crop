@@ -377,3 +377,77 @@ def test_api_export_history_lists_jobs_newest_first(sample_video: Path, tmp_path
         items = client.get("/api/exports").json()["exports"]
         assert [Path(i["output_path"]).stem for i in items] == ["two", "one"]
         assert all(i["label"] == "sample.mp4" and i["output_size"] > 0 and "command" not in i for i in items)
+
+
+def test_api_batch_applies_percent_crop_to_each_file(sample_video: Path, tmp_path: Path) -> None:
+    import time
+
+    small = tmp_path / "small.mp4"
+    subprocess.run(
+        ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi",
+         "-i", "testsrc=duration=1:size=320x180:rate=15", "-c:v", "libx264", "-pix_fmt", "yuv420p", str(small)],
+        check=True,
+    )
+    app = create_app()
+    with TestClient(app) as client:
+        assert client.post("/api/batch", json={"paths": []}).status_code == 400
+        assert client.post("/api/batch", json={"paths": [str(small)], "rotate": 45}).status_code == 400
+
+        started = client.post(
+            "/api/batch",
+            json={
+                "paths": [str(sample_video), str(small), str(tmp_path / "missing.mp4")],
+                "crop_pct": {"x": 0, "y": 0, "w": 50, "h": 50},
+                "audio_mode": "mute",
+            },
+        )
+        assert started.status_code == 202, started.text
+        batch_id = started.json()["batch_id"]
+
+        snap: dict = {}
+        deadline = time.time() + 30
+        while time.time() < deadline:
+            snap = client.get(f"/api/batch/{batch_id}").json()
+            if snap["done"]:
+                break
+            time.sleep(0.2)
+        assert snap["done"], snap
+
+        by_label = {job["label"]: job for job in snap["jobs"]}
+        assert by_label["sample.mp4"]["status"] == "completed"
+        assert by_label["small.mp4"]["status"] == "completed"
+        assert by_label["missing.mp4"]["status"] == "failed" and by_label["missing.mp4"]["error"]
+
+        big_out = probe_video(Path(by_label["sample.mp4"]["output_path"]))
+        small_out = probe_video(Path(by_label["small.mp4"]["output_path"]))
+        assert (big_out.display_width, big_out.display_height) == (320, 180)
+        assert (small_out.display_width, small_out.display_height) == (160, 90)
+        assert Path(by_label["sample.mp4"]["output_path"]).name == "sample_cropped.mp4"
+
+        # Batch jobs also appear in the export history, and unknown batches 404.
+        assert len(client.get("/api/exports").json()["exports"]) == 3
+        assert client.get("/api/batch/nope").status_code == 404
+        assert client.post("/api/batch/nope/cancel").status_code == 404
+
+
+def test_api_batch_cancel_skips_queued_items(sample_video: Path, tmp_path: Path) -> None:
+    import time
+
+    app = create_app()
+    with TestClient(app) as client:
+        started = client.post(
+            "/api/batch",
+            json={"paths": [str(sample_video)] * 4, "crf": 30, "audio_mode": "mute"},
+        )
+        batch_id = started.json()["batch_id"]
+        cancelled = client.post(f"/api/batch/{batch_id}/cancel").json()
+        deadline = time.time() + 20
+        snap = cancelled
+        while time.time() < deadline and not snap["done"]:
+            time.sleep(0.2)
+            snap = client.get(f"/api/batch/{batch_id}").json()
+        assert snap["done"]
+        statuses = [job["status"] for job in snap["jobs"]]
+        assert "cancelled" in statuses and statuses.count("completed") < 4
+        # Output names within one batch never collide.
+        assert len({job["output_path"] for job in snap["jobs"]}) == 4

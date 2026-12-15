@@ -53,6 +53,10 @@
         </form>
       </div>
 
+      <md-text-button id="btn-batch" class="topbar-batch" type="button" title="Export several files with the current settings">
+        Batch…
+      </md-text-button>
+
       <md-text-button id="btn-info" class="topbar-info" type="button" disabled>
         <md-icon slot="icon" aria-hidden="true">info</md-icon>
         Info
@@ -537,6 +541,33 @@
     </form>
     <div slot="actions">
       <md-text-button form="info-dialog-form" value="close">Close</md-text-button>
+    </div>
+  </md-dialog>
+
+  <md-dialog id="batch-dialog" aria-labelledby="batch-dialog-title">
+    <div slot="headline" id="batch-dialog-title">Batch export</div>
+    <div slot="content" class="batch-content">
+      <p class="batch-note md-typescale-body-medium">
+        Exports each file with the current format, quality, size, scale, speed and rotation settings.
+        The crop box is applied as percentages of each frame, so it adapts to different resolutions.
+        Files are exported in full (no trim) next to the original as <code>&lt;name&gt;_cropped</code>.
+      </p>
+      <md-outlined-text-field
+        id="batch-paths"
+        label="Video paths (one per line)"
+        type="textarea"
+        rows="6"
+        spellcheck="false"
+        autocomplete="off"
+        placeholder="/path/to/first.mp4&#10;/path/to/second.mov"
+      ></md-outlined-text-field>
+      <ul id="batch-list" class="batch-list" aria-label="Batch progress" hidden></ul>
+      <p id="batch-error" class="batch-error md-typescale-body-medium" role="alert" hidden></p>
+    </div>
+    <div slot="actions">
+      <md-text-button id="btn-batch-cancel" type="button" hidden>Cancel batch</md-text-button>
+      <md-text-button id="btn-batch-close" type="button">Close</md-text-button>
+      <md-filled-button id="btn-batch-start" type="button">Start batch</md-filled-button>
     </div>
   </md-dialog>
 
