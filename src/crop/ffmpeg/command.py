@@ -14,6 +14,11 @@ OutputFormat = Literal["video", "gif"]
 
 VALID_ENCODERS: frozenset[str] = frozenset({"libx264", "h264_videotoolbox", "hevc_videotoolbox"})
 VALID_AUDIO_MODES: frozenset[str] = frozenset({"copy", "aac", "mute"})
+GIF_DENOISE_FILTERS: dict[str, str | None] = {
+    "off": None,
+    "light": "hqdn3d=4:4:6:6",
+    "strong": "hqdn3d=8:6:10:9",
+}
 VALID_FORMATS: frozenset[str] = frozenset({"video", "gif"})
 MAX_GIF_DIMENSION = 4096
 VALID_PRESETS: frozenset[str] = frozenset(
@@ -53,6 +58,7 @@ class ExportOptions:
     gif_max_dimension: int = 480  # longer side in px; 0 keeps the cropped size
     gif_fps: float = 15.0
     gif_speed: float = 1.0
+    gif_denoise: str = "off"  # "off" | "light" | "strong": temporal denoise to shrink grainy GIFs
 
     def __post_init__(self) -> None:
         if self.encoder not in VALID_ENCODERS:
@@ -69,6 +75,8 @@ class ExportOptions:
             raise ValueError(f"GIF max dimension must be 0..{MAX_GIF_DIMENSION}, got {self.gif_max_dimension}")
         if not math.isfinite(self.gif_fps) or not (0 < self.gif_fps <= 60):
             raise ValueError(f"GIF fps must be in (0, 60], got {self.gif_fps}")
+        if self.gif_denoise not in GIF_DENOISE_FILTERS:
+            raise ValueError(f"Unsupported GIF denoise level: {self.gif_denoise!r}")
         if not math.isfinite(self.gif_speed) or not (0 < self.gif_speed <= 16):
             raise ValueError(f"GIF speed must be in (0, 16], got {self.gif_speed}")
 
@@ -145,6 +153,10 @@ def _videotoolbox_quality(crf: int) -> int:
 def build_gif_filter_complex(crop: CropSpec, options: ExportOptions) -> str:
     """Build the crop + palettegen/paletteuse filter graph for GIF export (pure)."""
     stages = [f"crop={crop.w}:{crop.h}:{crop.x}:{crop.y}"]
+    denoise = GIF_DENOISE_FILTERS[options.gif_denoise]
+    if denoise:
+        # Before fps/scale so the filter sees every source frame at full resolution.
+        stages.append(denoise)
     if options.gif_speed != 1.0:
         stages.append(f"setpts=PTS/{options.gif_speed:g}")
     stages.append(f"fps=fps={options.gif_fps:g}")

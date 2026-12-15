@@ -153,3 +153,17 @@ def test_gif_options_validated() -> None:
     for bad in ({"gif_fps": 0}, {"gif_speed": -1}, {"gif_max_dimension": -5}, {"output_format": "webp"}):
         with pytest.raises(ValueError):
             ExportOptions(**bad)
+
+
+def test_gif_denoise_filter_placed_after_crop() -> None:
+    from crop.ffmpeg.command import CropSpec, ExportOptions, build_gif_filter_complex
+
+    crop = CropSpec(0, 0, 640, 360)
+    off = build_gif_filter_complex(crop, ExportOptions(output_format="gif"))
+    light = build_gif_filter_complex(crop, ExportOptions(output_format="gif", gif_denoise="light"))
+    assert "hqdn3d" not in off
+    assert "crop=640:360:0:0,hqdn3d=4:4:6:6,fps=" in light
+    import pytest
+
+    with pytest.raises(ValueError):
+        ExportOptions(gif_denoise="max")

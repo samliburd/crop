@@ -179,6 +179,7 @@ def _parse_export_payload(
         gif_max_dimension=int(payload.get("gif_max_dimension", 480)),
         gif_fps=float(payload.get("gif_fps", 15)),
         gif_speed=float(payload.get("gif_speed", 1)),
+        gif_denoise=str(payload.get("gif_denoise", "off")),
     )
 
     raw_output = str(payload.get("output_path") or "").strip()

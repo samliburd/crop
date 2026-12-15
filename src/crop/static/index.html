@@ -295,10 +295,21 @@
 
               <div id="gif-options" class="form-stack" hidden>
                 <div class="coord-grid">
-                  <md-outlined-text-field id="input-gif-dim" label="Max side (px, 0 = original)" type="number" step="any" value="480"></md-outlined-text-field>
+                  <md-outlined-text-field id="input-gif-dim" label="Max side (px)" title="Longer side in pixels; 0 keeps the cropped size" type="number" step="any" value="480"></md-outlined-text-field>
                   <md-outlined-text-field id="input-gif-fps" label="FPS" type="number" step="any" value="15"></md-outlined-text-field>
                 </div>
                 <md-outlined-text-field id="input-gif-speed" label="Speed (×)" type="number" step="any" value="1"></md-outlined-text-field>
+                <md-outlined-select id="select-gif-denoise" label="Denoise" value="off">
+                  <md-select-option value="off" selected>
+                    <div slot="headline">Off</div>
+                  </md-select-option>
+                  <md-select-option value="light">
+                    <div slot="headline">Light (smaller file)</div>
+                  </md-select-option>
+                  <md-select-option value="strong">
+                    <div slot="headline">Strong (smallest, softer)</div>
+                  </md-select-option>
+                </md-outlined-select>
               </div>
 
               <div id="video-options" class="form-stack">

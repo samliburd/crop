@@ -51,6 +51,7 @@ const el = {
   inputGifDim: document.getElementById('input-gif-dim'),
   inputGifFps: document.getElementById('input-gif-fps'),
   inputGifSpeed: document.getElementById('input-gif-speed'),
+  selectGifDenoise: document.getElementById('select-gif-denoise'),
   selectEncoder: document.getElementById('select-encoder'),
   inputCrf: document.getElementById('input-crf'),
   crfValue: document.getElementById('crf-value'),
@@ -344,6 +345,7 @@ function buildExportPayload() {
     gif_max_dimension: Number(el.inputGifDim.value) || 0,
     gif_fps: Number(el.inputGifFps.value) || 15,
     gif_speed: Number(el.inputGifSpeed.value) || 1,
+    gif_denoise: el.selectGifDenoise.value,
     output_path: el.inputOutput.value.trim(),
   };
 }
@@ -535,6 +537,7 @@ for (const control of [
   el.inputGifDim,
   el.inputGifFps,
   el.inputGifSpeed,
+  el.selectGifDenoise,
 ]) {
   control.addEventListener('change', scheduleCommandPreview);
 }
