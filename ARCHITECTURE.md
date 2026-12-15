@@ -397,7 +397,7 @@ sequenceDiagram
 | `VALID_PRESETS` | `command.py` | `frozenset` of 9 x264 speed presets | Whitelisted `-preset` values (`ultrafast` through `veryslow`). |
 | `CropSpec` | `command.py` | Frozen dataclass `(x: int, y: int, w: int, h: int)` | Display-oriented crop rectangle in pixels. |
 | `TrimSpec` | `command.py` | Frozen dataclass `(start: float, end: float)` | Trim interval in seconds. |
-| `ExportOptions` | `command.py` | Frozen dataclass (`encoder="libx264"`, `crf=18`, `preset="medium"`, `audio_mode="copy"`, `even_snap=True`, `overwrite=False`) | Validated encoding options (`__post_init__` checks encoder, audio mode, preset, and `0 <= crf <= 51`). |
+| `ExportOptions` | `command.py` | Frozen dataclass (`encoder="libx264"`, `crf=18`, `preset="medium"`, `audio_mode="copy"`, `even_snap=True`, `overwrite=False`, `output_format="video"`, `gif_max_dimension=480`, `gif_fps=15`, `gif_speed=1`) | Validated encoding options (`__post_init__` checks encoder, audio mode, preset, `0 <= crf <= 51`, format, and GIF ranges). |
 | `JobStatus` | `runner.py` | `Literal["queued", "running", "completed", "failed", "cancelled"]` | Export lifecycle state machine states. |
 | `ExportJob` | `runner.py` | Dataclass (`slots=True`) | Tracks `job_id`, `video_id`, `output_path`, `command`, `target_duration`, progress telemetry (`progress`, `fps`, `speed`, `out_time`), `process`, and `_subscribers` SSE queues. |
 
@@ -434,6 +434,7 @@ sequenceDiagram
 | `options.encoder == "libx264"` | `crf=18`, `preset="medium"` | `-c:v libx264 -crf <crf> -preset <preset> -pix_fmt yuv420p`. |
 | `options.encoder == "h264_videotoolbox"` | `crf` mapped to `-q:v` | `-c:v h264_videotoolbox -q:v <25..95> -allow_sw 1 -pix_fmt yuv420p`. |
 | `options.encoder == "hevc_videotoolbox"` | `crf` mapped to `-q:v` | `-c:v hevc_videotoolbox -q:v <25..95> -allow_sw 1 -tag:v hvc1 -pix_fmt yuv420p`. |
+| `options.output_format` | `"video"` (default), `"gif"` | `"gif"` emits `-filter_complex` from `build_gif_filter_complex()` (`crop`, `setpts=PTS/speed`, `fps`, `scale` longer side to `gif_max_dimension` (0 = keep), `palettegen` (`reserve_transparent=0`) / `paletteuse`), `-map [out] -loop 0`; no encoder, audio or `-movflags` flags. `-t` is placed BEFORE `-i` so it bounds the input span (it would otherwise cover `speed` x the trim). The server forces a `.gif` suffix and divides the progress target duration by `gif_speed`. |
 | `options.audio_mode` | `"copy"` (default), `"aac"`, `"mute"` | `-an` if `not has_audio` or `"mute"`; `-c:a copy` for `"copy"`; `-c:a aac -b:a 192k` for `"aac"`. |
 | `output.suffix` | `.mp4`, `.mov`, `.m4v` | Appends `-movflags +faststart` for progressive web playback. |
 

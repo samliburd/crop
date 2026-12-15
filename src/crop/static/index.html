@@ -284,6 +284,24 @@
 
           <div class="section-body">
             <div class="form-stack">
+              <md-outlined-select id="select-format" label="Format" value="video">
+                <md-select-option value="video" selected>
+                  <div slot="headline">Video (MP4)</div>
+                </md-select-option>
+                <md-select-option value="gif">
+                  <div slot="headline">Animated GIF</div>
+                </md-select-option>
+              </md-outlined-select>
+
+              <div id="gif-options" class="form-stack" hidden>
+                <div class="coord-grid">
+                  <md-outlined-text-field id="input-gif-dim" label="Max side (px, 0 = original)" type="number" step="any" value="480"></md-outlined-text-field>
+                  <md-outlined-text-field id="input-gif-fps" label="FPS" type="number" step="any" value="15"></md-outlined-text-field>
+                </div>
+                <md-outlined-text-field id="input-gif-speed" label="Speed (×)" type="number" step="any" value="1"></md-outlined-text-field>
+              </div>
+
+              <div id="video-options" class="form-stack">
               <md-outlined-select id="select-encoder" label="Encoder" value="libx264">
                 <md-select-option value="libx264" selected>
                   <div slot="headline">Software H.264 (libx264)</div>
@@ -309,6 +327,7 @@
                   <div slot="headline">Remove audio (mute)</div>
                 </md-select-option>
               </md-outlined-select>
+              </div>
 
               <md-outlined-text-field
                 id="input-output"
@@ -361,7 +380,7 @@
           <div class="export-actions">
             <md-filled-button id="btn-export" class="btn-full" type="button" disabled>
               <md-icon slot="icon" aria-hidden="true">content_cut</md-icon>
-              Export Video
+              <span id="btn-export-label">Export Video</span>
             </md-filled-button>
             <md-outlined-button id="btn-cancel-export" type="button" hidden>
               Cancel

@@ -175,12 +175,18 @@ def _parse_export_payload(
         audio_mode=payload.get("audio_mode", "copy"),
         even_snap=bool(payload.get("even_snap", True)),
         overwrite=bool(payload.get("overwrite", False)),
+        output_format=payload.get("output_format", "video"),
+        gif_max_dimension=int(payload.get("gif_max_dimension", 480)),
+        gif_fps=float(payload.get("gif_fps", 15)),
+        gif_speed=float(payload.get("gif_speed", 1)),
     )
 
     raw_output = str(payload.get("output_path") or "").strip()
     output_path = Path(raw_output).expanduser() if raw_output else entry.default_output_path
     if not output_path.is_absolute():
         output_path = entry.default_output_path.parent / output_path
+    if options.output_format == "gif" and output_path.suffix.lower() != ".gif":
+        output_path = output_path.with_suffix(".gif")
     output_path = output_path.resolve()
 
     if output_path == meta.path.resolve():
@@ -448,6 +454,9 @@ def create_app(initial_video: Path | None = None) -> Starlette:
             if trim is not None
             else max(0.05, entry.metadata.duration)
         )
+        if options.output_format == "gif":
+            # ffmpeg reports progress in output time, which speed rescales.
+            target_duration = max(0.05, target_duration / options.gif_speed)
         job = runner.start_export(entry.video_id, output_path, argv, target_duration)
         return JSONResponse(job.snapshot(), status_code=202)
 

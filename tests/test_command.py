@@ -116,3 +116,40 @@ def test_build_export_command_mutes_when_no_audio_or_mute_mode() -> None:
     )
     assert "-an" in cmd_mute
     assert "-c:a" not in cmd_mute
+
+
+def test_gif_export_command() -> None:
+    from pathlib import Path
+
+    from crop.ffmpeg.command import CropSpec, ExportOptions, TrimSpec, build_export_command
+
+    argv = build_export_command(
+        Path("in.mp4"),
+        Path("out.gif"),
+        frame_width=1280,
+        frame_height=720,
+        duration=10.0,
+        has_audio=True,
+        crop=CropSpec(0, 0, 640, 360),
+        trim=TrimSpec(1.0, 4.0),
+        options=ExportOptions(output_format="gif", gif_max_dimension=320, gif_fps=12, gif_speed=2),
+    )
+    graph = argv[argv.index("-filter_complex") + 1]
+    assert graph.startswith("[0:v]crop=640:360:0:0,setpts=PTS/2,fps=fps=12,scale=")
+    assert "palettegen" in graph and "paletteuse" in graph
+    assert "reserve_transparent=0" in graph
+    assert argv.index("-ss") < argv.index("-t") < argv.index("-i")  # -t bounds input for GIF
+    assert "-c:v" not in argv and "-movflags" not in argv
+    assert argv[-4:] == ["-map", "[out]", "-loop", "0"] or argv[-1] == "out.gif"
+    assert argv[-1] == "out.gif" and argv[-3:-1] == ["-loop", "0"]
+    assert "-vf" not in argv
+
+
+def test_gif_options_validated() -> None:
+    import pytest
+
+    from crop.ffmpeg.command import ExportOptions
+
+    for bad in ({"gif_fps": 0}, {"gif_speed": -1}, {"gif_max_dimension": -5}, {"output_format": "webp"}):
+        with pytest.raises(ValueError):
+            ExportOptions(**bad)

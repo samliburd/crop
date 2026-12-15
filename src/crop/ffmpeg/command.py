@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import shlex
 from dataclasses import dataclass
 from pathlib import Path
@@ -9,9 +10,12 @@ from typing import Literal
 
 EncoderName = Literal["libx264", "h264_videotoolbox", "hevc_videotoolbox"]
 AudioMode = Literal["copy", "aac", "mute"]
+OutputFormat = Literal["video", "gif"]
 
 VALID_ENCODERS: frozenset[str] = frozenset({"libx264", "h264_videotoolbox", "hevc_videotoolbox"})
 VALID_AUDIO_MODES: frozenset[str] = frozenset({"copy", "aac", "mute"})
+VALID_FORMATS: frozenset[str] = frozenset({"video", "gif"})
+MAX_GIF_DIMENSION = 4096
 VALID_PRESETS: frozenset[str] = frozenset(
     {"ultrafast", "superfast", "veryfast", "faster", "fast", "medium", "slow", "slower", "veryslow"}
 )
@@ -45,6 +49,10 @@ class ExportOptions:
     audio_mode: AudioMode = "copy"
     even_snap: bool = True
     overwrite: bool = False
+    output_format: OutputFormat = "video"
+    gif_max_dimension: int = 480  # longer side in px; 0 keeps the cropped size
+    gif_fps: float = 15.0
+    gif_speed: float = 1.0
 
     def __post_init__(self) -> None:
         if self.encoder not in VALID_ENCODERS:
@@ -55,6 +63,14 @@ class ExportOptions:
             raise ValueError(f"Unsupported x264 preset: {self.preset!r}")
         if not (0 <= self.crf <= 51):
             raise ValueError(f"CRF must be between 0 and 51, got {self.crf}")
+        if self.output_format not in VALID_FORMATS:
+            raise ValueError(f"Unsupported output format: {self.output_format!r}")
+        if not (0 <= self.gif_max_dimension <= MAX_GIF_DIMENSION):
+            raise ValueError(f"GIF max dimension must be 0..{MAX_GIF_DIMENSION}, got {self.gif_max_dimension}")
+        if not math.isfinite(self.gif_fps) or not (0 < self.gif_fps <= 60):
+            raise ValueError(f"GIF fps must be in (0, 60], got {self.gif_fps}")
+        if not math.isfinite(self.gif_speed) or not (0 < self.gif_speed <= 16):
+            raise ValueError(f"GIF speed must be in (0, 16], got {self.gif_speed}")
 
 
 def _snap_even_down(value: int, minimum: int = 2) -> int:
@@ -126,6 +142,22 @@ def _videotoolbox_quality(crf: int) -> int:
     return max(25, min(95, round(100 - crf * 1.9)))
 
 
+def build_gif_filter_complex(crop: CropSpec, options: ExportOptions) -> str:
+    """Build the crop + palettegen/paletteuse filter graph for GIF export (pure)."""
+    stages = [f"crop={crop.w}:{crop.h}:{crop.x}:{crop.y}"]
+    if options.gif_speed != 1.0:
+        stages.append(f"setpts=PTS/{options.gif_speed:g}")
+    stages.append(f"fps=fps={options.gif_fps:g}")
+    if options.gif_max_dimension > 0:
+        d = options.gif_max_dimension
+        stages.append(f"scale='if(gte(iw,ih),{d},-1)':'if(gte(iw,ih),-1,{d})':flags=lanczos")
+    return (
+        f"[0:v]{','.join(stages)},split=2[s0][s1];"
+        "[s0]palettegen=max_colors=256:stats_mode=diff:reserve_transparent=0[p];"
+        "[s1][p]paletteuse=dither=sierra2_4a:diff_mode=rectangle[out]"
+    )
+
+
 def build_export_command(
     source: Path,
     output: Path,
@@ -171,11 +203,31 @@ def build_export_command(
     if norm_trim is not None and norm_trim.start > 0.0:
         cmd.extend(["-ss", f"{norm_trim.start:.3f}"])
 
+    clip_duration = max(0.05, norm_trim.end - norm_trim.start) if norm_trim is not None else None
+    is_gif = opts.output_format == "gif"
+    # GIF speed rescales timestamps, so -t must bound the INPUT span (before -i) or the
+    # output would cover speed x the trimmed range. Video keeps -t after -i.
+    if is_gif and clip_duration is not None:
+        cmd.extend(["-t", f"{clip_duration:.3f}"])
+
     cmd.extend(["-i", str(source)])
 
-    if norm_trim is not None:
-        clip_duration = max(0.05, norm_trim.end - norm_trim.start)
+    if not is_gif and clip_duration is not None:
         cmd.extend(["-t", f"{clip_duration:.3f}"])
+
+    if opts.output_format == "gif":
+        cmd.extend(
+            [
+                "-filter_complex",
+                build_gif_filter_complex(norm_crop, opts),
+                "-map",
+                "[out]",
+                "-loop",
+                "0",
+                str(output),
+            ]
+        )
+        return cmd
 
     cmd.extend(["-vf", f"crop={norm_crop.w}:{norm_crop.h}:{norm_crop.x}:{norm_crop.y}"])
 

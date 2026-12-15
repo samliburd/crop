@@ -45,6 +45,12 @@ const el = {
   inputTrimStart: document.getElementById('input-trim-start'),
   inputTrimEnd: document.getElementById('input-trim-end'),
 
+  selectFormat: document.getElementById('select-format'),
+  gifOptions: document.getElementById('gif-options'),
+  videoOptions: document.getElementById('video-options'),
+  inputGifDim: document.getElementById('input-gif-dim'),
+  inputGifFps: document.getElementById('input-gif-fps'),
+  inputGifSpeed: document.getElementById('input-gif-speed'),
   selectEncoder: document.getElementById('select-encoder'),
   inputCrf: document.getElementById('input-crf'),
   crfValue: document.getElementById('crf-value'),
@@ -55,6 +61,7 @@ const el = {
   ffmpegCmd: document.getElementById('ffmpeg-cmd'),
   btnCopyCmd: document.getElementById('btn-copy-cmd'),
   btnExport: document.getElementById('btn-export'),
+  btnExportLabel: document.getElementById('btn-export-label'),
   btnCancelExport: document.getElementById('btn-cancel-export'),
   exportProgressWrap: document.getElementById('export-progress-wrap'),
   exportStatusText: document.getElementById('export-status-text'),
@@ -280,6 +287,9 @@ function loadVideoEntry(entry) {
 
   el.btnInfo.disabled = false;
   el.inputOutput.value = entry.default_output_path;
+  if (el.selectFormat.value === 'gif') {
+    el.inputOutput.value = entry.default_output_path.replace(/\.[^./\\]+$/, '') + '.gif';
+  }
   requestAnimationFrame(autoResizeOutputPath);
   // Uploads have no local path (the server hides the temp copy), so clear the field rather
   // than leave the previous video's path next to a different video.
@@ -330,6 +340,10 @@ function buildExportPayload() {
     audio_mode: el.selectAudio.value,
     even_snap: true,
     overwrite: el.chkOverwrite.checked,
+    output_format: el.selectFormat.value,
+    gif_max_dimension: Number(el.inputGifDim.value) || 0,
+    gif_fps: Number(el.inputGifFps.value) || 15,
+    gif_speed: Number(el.inputGifSpeed.value) || 1,
     output_path: el.inputOutput.value.trim(),
   };
 }
@@ -513,9 +527,36 @@ for (const input of [el.inputX, el.inputY, el.inputW, el.inputH]) {
   });
 }
 
-for (const control of [el.selectEncoder, el.selectAudio, el.inputOutput, el.chkOverwrite]) {
+for (const control of [
+  el.selectEncoder,
+  el.selectAudio,
+  el.inputOutput,
+  el.chkOverwrite,
+  el.inputGifDim,
+  el.inputGifFps,
+  el.inputGifSpeed,
+]) {
   control.addEventListener('change', scheduleCommandPreview);
 }
+for (const control of [el.inputGifDim, el.inputGifFps, el.inputGifSpeed]) {
+  control.addEventListener('input', scheduleCommandPreview);
+}
+
+// Switching format swaps the option group and the output extension (.mp4 <-> .gif).
+el.selectFormat.addEventListener('change', () => {
+  const gif = el.selectFormat.value === 'gif';
+  el.gifOptions.hidden = !gif;
+  el.videoOptions.hidden = gif;
+  el.btnExportLabel.textContent = gif ? 'Export GIF' : 'Export Video';
+  const current = el.inputOutput.value.trim();
+  if (current) {
+    el.inputOutput.value = gif
+      ? current.replace(/\.[^./\\]+$/, '') + '.gif'
+      : current.replace(/\.gif$/i, '.mp4');
+    autoResizeOutputPath();
+  }
+  scheduleCommandPreview();
+});
 
 el.inputOutput.addEventListener('input', () => {
   autoResizeOutputPath();
