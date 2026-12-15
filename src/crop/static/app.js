@@ -768,7 +768,8 @@ function requestThumbnails() {
   if (state.thumbKey === key) return;
   state.thumbKey = key;
   // Placeholder tiles with the same width as the real ones pulse until the strip arrives.
-  el.timelineThumbs.style.setProperty('--tile-w', `${trackWidth / tiles}px`);
+  // Set on the track so the rail's tick marks line up with the tiles too.
+  el.timelineTrack.style.setProperty('--tile-w', `${trackWidth / tiles}px`);
   el.timelineThumbs.classList.add('is-loading');
   const url = `/api/videos/${video.video_id}/timeline/thumbnails?tiles=${tiles}`;
   const img = new Image();
