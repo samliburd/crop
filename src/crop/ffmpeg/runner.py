@@ -32,6 +32,7 @@ class ExportJob:
     error: str | None = None
     pass_index: int = 0  # zero-based index of the ffmpeg pass currently running
     pass_count: int = 1
+    output_size: int | None = None  # bytes, set once the export completes
     process: asyncio.subprocess.Process | None = field(default=None, repr=False)
     _subscribers: set[asyncio.Queue[dict[str, Any]]] = field(default_factory=set, repr=False)
 
@@ -51,6 +52,7 @@ class ExportJob:
             "error": self.error,
             "pass_index": self.pass_index,
             "pass_count": self.pass_count,
+            "output_size": self.output_size,
         }
 
     def subscribe(self) -> asyncio.Queue[dict[str, Any]]:
@@ -311,6 +313,7 @@ class FFmpegRunner:
 
             if return_code == 0 and job.output_path.is_file():
                 job.progress = 100.0
+                job.output_size = job.output_path.stat().st_size
                 job.status = "completed"
             else:
                 job.status = "failed"

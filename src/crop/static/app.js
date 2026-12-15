@@ -2,6 +2,7 @@ import { CropOverlay, parseAspectRatio } from '/static/crop_overlay.js';
 import { TrimBar, formatTime } from '/static/trim_bar.js';
 
 const FORMAT_EXT = { gif: '.gif', webm: '.webm', video: '.mp4' };
+const FORMAT_LABEL = { video: 'Export Video', gif: 'Export GIF', webm: 'Export WebM', audio: 'Export Audio' };
 
 const el = {
   dropOverlay: document.getElementById('drop-overlay'),
@@ -47,7 +48,29 @@ const el = {
   inputTrimStart: document.getElementById('input-trim-start'),
   inputTrimEnd: document.getElementById('input-trim-end'),
 
+  selectPreset: document.getElementById('select-preset'),
   selectFormat: document.getElementById('select-format'),
+  audioOptions: document.getElementById('audio-options'),
+  selectAudioFormat: document.getElementById('select-audio-format'),
+  selectRateMode: document.getElementById('select-rate-mode'),
+  crfField: document.getElementById('crf-field'),
+  sizeField: document.getElementById('size-field'),
+  inputVideoSize: document.getElementById('input-video-size'),
+  transformOptions: document.getElementById('transform-options'),
+  inputMaxDim: document.getElementById('input-max-dim'),
+  inputSpeed: document.getElementById('input-speed'),
+  inputFps: document.getElementById('input-fps'),
+  orientOptions: document.getElementById('orient-options'),
+  selectRotate: document.getElementById('select-rotate'),
+  chkFlipH: document.getElementById('chk-flip-h'),
+  chkFlipV: document.getElementById('chk-flip-v'),
+  sizeEstimate: document.getElementById('size-estimate'),
+  btnAddSegment: document.getElementById('btn-add-segment'),
+  btnCutOut: document.getElementById('btn-cut-out'),
+  btnClearSegments: document.getElementById('btn-clear-segments'),
+  segmentSummary: document.getElementById('segment-summary'),
+  segmentList: document.getElementById('segment-list'),
+  segmentLayer: document.getElementById('segment-layer'),
   gifOptions: document.getElementById('gif-options'),
   videoOptions: document.getElementById('video-options'),
   webmOptions: document.getElementById('webm-options'),
@@ -87,6 +110,9 @@ const state = {
   exportEventSource: null,
   lastExportedPath: null,
   currentAspect: 'free',
+  segments: [],
+  presets: [],
+  applyingPreset: false,
   frameFetchController: null,
 };
 
@@ -292,8 +318,8 @@ function loadVideoEntry(entry) {
 
   el.btnInfo.disabled = false;
   el.inputOutput.value = entry.default_output_path;
-  const outExt = FORMAT_EXT[el.selectFormat.value];
-  if (outExt) {
+  const outExt = extFor(el.selectFormat.value);
+  if (outExt && el.selectFormat.value !== 'video') {
     el.inputOutput.value = entry.default_output_path.replace(/\.[^./\\]+$/, '') + outExt;
   }
   requestAnimationFrame(autoResizeOutputPath);
@@ -316,9 +342,13 @@ function loadVideoEntry(entry) {
     el.inputH,
     el.inputOutput,
     el.btnExport,
+    el.btnAddSegment,
+    el.btnCutOut,
   ]) {
     control.disabled = false;
   }
+  state.segments = [];
+  renderSegments();
 
   cropOverlay.setDimensions(meta.display_width, meta.display_height, true);
   trimBar.setDuration(meta.duration, meta.fps);
@@ -352,6 +382,16 @@ function buildExportPayload() {
     gif_speed: Number(el.inputGifSpeed.value) || 1,
     gif_denoise: el.selectGifDenoise.value,
     webm_target_kb: Math.max(1, Math.round((Number(el.inputWebmSize.value) || 4) * 1000)),
+    rate_mode: el.selectRateMode.value,
+    video_target_kb: Math.max(1, Math.round((Number(el.inputVideoSize.value) || 8) * 1000)),
+    audio_format: el.selectAudioFormat.value,
+    max_dimension: Math.max(0, Math.round(Number(el.inputMaxDim.value) || 0)),
+    speed: Number(el.inputSpeed.value) || 1,
+    fps: Math.max(0, Number(el.inputFps.value) || 0),
+    rotate: Number(el.selectRotate.value) || 0,
+    flip_h: el.chkFlipH.checked,
+    flip_v: el.chkFlipV.checked,
+    segments: state.segments.map((seg) => ({ ...seg })),
     output_path: el.inputOutput.value.trim(),
   };
 }
@@ -369,8 +409,10 @@ function scheduleCommandPreview() {
       const data = await resp.json();
       if (resp.ok && data.command) {
         el.ffmpegCmd.textContent = data.command;
+        renderSizeEstimate(data.estimated_kb, data.estimate_kind);
       } else if (data.error) {
         el.ffmpegCmd.textContent = `# ${data.error}`;
+        renderSizeEstimate(null, null);
       }
     } catch {
       // ignore transient network errors during rapid drag
@@ -535,9 +577,65 @@ for (const input of [el.inputX, el.inputY, el.inputW, el.inputH]) {
   });
 }
 
+function formatSizeKb(kb) {
+  return kb >= 1000 ? `${(kb / 1000).toFixed(1)} MB` : `${Math.max(1, Math.round(kb))} KB`;
+}
+
+function renderSizeEstimate(kb, kind) {
+  if (kb == null) {
+    el.sizeEstimate.hidden = true;
+    return;
+  }
+  el.sizeEstimate.hidden = false;
+  el.sizeEstimate.textContent =
+    kind === 'target' ? `Target size: ${formatSizeKb(kb)}` : `Estimated size: ~${formatSizeKb(kb)} (rough guess)`;
+}
+
+function extFor(format) {
+  return format === 'audio' ? `.${el.selectAudioFormat.value}` : (FORMAT_EXT[format] ?? '.mp4');
+}
+
+// Show only the option groups that apply to the chosen format and keep the output extension in sync.
+function syncFormatUI({ rewriteExtension = true } = {}) {
+  const format = el.selectFormat.value;
+  el.gifOptions.hidden = format !== 'gif';
+  el.webmOptions.hidden = format !== 'webm';
+  el.videoOptions.hidden = format !== 'video';
+  el.audioOptions.hidden = format !== 'audio';
+  el.transformOptions.hidden = format !== 'video' && format !== 'webm';
+  el.orientOptions.hidden = format === 'audio';
+  el.btnExportLabel.textContent = FORMAT_LABEL[format] ?? FORMAT_LABEL.video;
+
+  // Target-size MP4 is two-pass libx264 only; hardware encoders fall back to CRF.
+  const sizeOption = el.selectRateMode.querySelector('md-select-option[value="size"]');
+  const canSize = el.selectEncoder.value === 'libx264';
+  if (sizeOption) sizeOption.disabled = !canSize;
+  if (!canSize && el.selectRateMode.value === 'size') el.selectRateMode.value = 'crf';
+  const sizeMode = el.selectRateMode.value === 'size';
+  el.crfField.hidden = sizeMode;
+  el.sizeField.hidden = !sizeMode;
+
+  const current = el.inputOutput.value.trim();
+  if (rewriteExtension && current) {
+    el.inputOutput.value = current.replace(/\.[^./\\]+$/, '') + extFor(format);
+    autoResizeOutputPath();
+  }
+}
+
+// Any manual change to an export control means the preset no longer describes the settings.
+function onExportControlChange() {
+  if (!state.applyingPreset && el.selectPreset.value !== 'custom') el.selectPreset.value = 'custom';
+  syncFormatUI({ rewriteExtension: false });
+  scheduleCommandPreview();
+}
+
 for (const control of [
   el.selectEncoder,
   el.selectAudio,
+  el.selectRateMode,
+  el.selectRotate,
+  el.chkFlipH,
+  el.chkFlipV,
   el.inputOutput,
   el.chkOverwrite,
   el.inputGifDim,
@@ -545,27 +643,157 @@ for (const control of [
   el.inputGifSpeed,
   el.selectGifDenoise,
 ]) {
-  control.addEventListener('change', scheduleCommandPreview);
+  control.addEventListener('change', control === el.inputOutput ? scheduleCommandPreview : onExportControlChange);
 }
-for (const control of [el.inputGifDim, el.inputGifFps, el.inputGifSpeed]) {
-  control.addEventListener('input', scheduleCommandPreview);
+for (const control of [
+  el.inputGifDim,
+  el.inputGifFps,
+  el.inputGifSpeed,
+  el.inputWebmSize,
+  el.inputVideoSize,
+  el.inputMaxDim,
+  el.inputSpeed,
+  el.inputFps,
+]) {
+  control.addEventListener('input', onExportControlChange);
 }
 
-// Switching format swaps the option group and the output extension (.mp4 / .gif / .webm).
 el.selectFormat.addEventListener('change', () => {
-  const format = el.selectFormat.value;
-  el.gifOptions.hidden = format !== 'gif';
-  el.webmOptions.hidden = format !== 'webm';
-  el.videoOptions.hidden = format !== 'video';
-  el.btnExportLabel.textContent = { gif: 'Export GIF', webm: 'Export WebM' }[format] ?? 'Export Video';
-  const current = el.inputOutput.value.trim();
-  if (current) {
-    el.inputOutput.value = current.replace(/\.[^./\\]+$/, '') + (FORMAT_EXT[format] ?? '.mp4');
-    autoResizeOutputPath();
-  }
+  if (!state.applyingPreset) el.selectPreset.value = 'custom';
+  syncFormatUI();
   scheduleCommandPreview();
 });
-el.inputWebmSize.addEventListener('input', scheduleCommandPreview);
+
+el.selectAudioFormat.addEventListener('change', () => {
+  if (!state.applyingPreset) el.selectPreset.value = 'custom';
+  syncFormatUI();
+  scheduleCommandPreview();
+});
+
+// Presets: each one is a map of export-payload keys to apply onto the controls.
+function applyPreset(options) {
+  state.applyingPreset = true;
+  try {
+    const set = (control, value) => {
+      if (value !== undefined) control.value = String(value);
+    };
+    set(el.selectFormat, options.output_format);
+    set(el.selectEncoder, options.encoder);
+    set(el.selectRateMode, options.rate_mode);
+    if (options.crf !== undefined) {
+      el.inputCrf.value = options.crf;
+      el.crfValue.textContent = String(options.crf);
+    }
+    if (options.video_target_kb !== undefined) set(el.inputVideoSize, options.video_target_kb / 1000);
+    set(el.inputMaxDim, options.max_dimension);
+    set(el.selectAudio, options.audio_mode);
+    set(el.inputGifDim, options.gif_max_dimension);
+    set(el.inputGifFps, options.gif_fps);
+    set(el.selectGifDenoise, options.gif_denoise);
+    syncFormatUI();
+  } finally {
+    state.applyingPreset = false;
+  }
+  scheduleCommandPreview();
+}
+
+el.selectPreset.addEventListener('change', () => {
+  const preset = state.presets.find((p) => p.id === el.selectPreset.value);
+  if (preset) applyPreset(preset.options);
+});
+
+function populatePresets(presets) {
+  state.presets = presets;
+  for (const preset of presets) {
+    const opt = document.createElement('md-select-option');
+    opt.value = preset.id;
+    const headline = document.createElement('div');
+    headline.slot = 'headline';
+    headline.textContent = preset.label;
+    opt.appendChild(headline);
+    el.selectPreset.appendChild(opt);
+  }
+}
+
+// Keep-segments: several ranges concatenated into one output. They override the single trim range.
+function subtractRange(seg, cutStart, cutEnd) {
+  if (cutEnd <= seg.start || cutStart >= seg.end) return [seg];
+  const parts = [];
+  if (cutStart > seg.start) parts.push({ start: seg.start, end: cutStart });
+  if (cutEnd < seg.end) parts.push({ start: cutEnd, end: seg.end });
+  return parts;
+}
+
+function setSegments(list) {
+  const minLen = 0.05;
+  state.segments = list
+    .map((seg) => ({ start: Number(seg.start.toFixed(3)), end: Number(seg.end.toFixed(3)) }))
+    .filter((seg) => seg.end - seg.start >= minLen)
+    .sort((a, b) => a.start - b.start);
+  renderSegments();
+}
+
+function renderSegments() {
+  const duration = state.video?.metadata.duration || 0;
+  const items = state.segments.map((seg, index) => {
+    const li = document.createElement('li');
+    li.className = 'segment-item';
+
+    const load = document.createElement('button');
+    load.type = 'button';
+    load.className = 'segment-load tabular';
+    load.textContent = `${formatTime(seg.start)} – ${formatTime(seg.end)}`;
+    load.title = 'Load into the trim handles';
+    load.addEventListener('click', () => {
+      trimBar.setTrim(seg.start, seg.end, { notify: true });
+      seekTo(seg.start);
+    });
+
+    const length = document.createElement('span');
+    length.className = 'segment-len tabular';
+    length.textContent = `${(seg.end - seg.start).toFixed(2)}s`;
+
+    const remove = document.createElement('button');
+    remove.type = 'button';
+    remove.className = 'segment-remove';
+    remove.textContent = 'Remove';
+    remove.setAttribute('aria-label', `Remove segment ${index + 1}`);
+    remove.addEventListener('click', () => setSegments(state.segments.filter((_, i) => i !== index)));
+
+    li.append(load, length, remove);
+    return li;
+  });
+  el.segmentList.replaceChildren(...items);
+
+  const total = state.segments.reduce((sum, seg) => sum + seg.end - seg.start, 0);
+  el.segmentSummary.hidden = state.segments.length === 0;
+  el.segmentSummary.textContent = `${state.segments.length} segment${state.segments.length === 1 ? '' : 's'}, ${total.toFixed(2)}s kept. Export uses these instead of the trim range.`;
+  el.btnClearSegments.disabled = state.segments.length === 0;
+
+  el.segmentLayer.replaceChildren(
+    ...state.segments.map((seg) => {
+      const block = document.createElement('div');
+      block.className = 'segment-block';
+      block.style.left = `${(seg.start / duration) * 100}%`;
+      block.style.width = `${((seg.end - seg.start) / duration) * 100}%`;
+      return block;
+    }),
+  );
+  scheduleCommandPreview();
+}
+
+el.btnAddSegment.addEventListener('click', () => {
+  if (!state.video) return;
+  setSegments([...state.segments, { start: trimBar.trimStart, end: trimBar.trimEnd }]);
+});
+
+el.btnCutOut.addEventListener('click', () => {
+  if (!state.video) return;
+  const base = state.segments.length ? state.segments : [{ start: 0, end: state.video.metadata.duration }];
+  setSegments(base.flatMap((seg) => subtractRange(seg, trimBar.trimStart, trimBar.trimEnd)));
+});
+
+el.btnClearSegments.addEventListener('click', () => setSegments([]));
 
 el.inputOutput.addEventListener('input', () => {
   autoResizeOutputPath();
@@ -792,7 +1020,8 @@ el.btnExport.addEventListener('click', async () => {
         const pathSpan = document.createElement('span');
         pathSpan.style.userSelect = 'all';
         pathSpan.textContent = snap.output_path;
-        el.exportResult.replaceChildren('Saved: ', pathSpan);
+        const sizeNote = snap.output_size ? ` (${formatSizeKb(snap.output_size / 1000)})` : '';
+        el.exportResult.replaceChildren('Saved: ', pathSpan, sizeNote);
         el.exportResult.className = 'export-result is-success';
         state.lastExportedPath = snap.output_path;
         el.btnReveal.hidden = false;
@@ -890,6 +1119,15 @@ async function init() {
       el.selectEncoder.appendChild(opt);
     }
     el.selectEncoder.value = available[0];
+
+    syncFormatUI({ rewriteExtension: false });
+
+    try {
+      const presetResp = await fetch('/api/presets');
+      populatePresets((await presetResp.json()).presets || []);
+    } catch (err) {
+      console.error('Could not load presets:', err);
+    }
 
     if (!health.platform?.includes('darwin')) {
       el.btnPickLocal.hidden = true;

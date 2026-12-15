@@ -183,6 +183,7 @@
             <div class="timeline-rail"></div>
             <div id="trim-dim-left" class="trim-dim trim-dim-left"></div>
             <div id="trim-dim-right" class="trim-dim trim-dim-right"></div>
+            <div id="segment-layer" class="segment-layer" aria-hidden="true"></div>
             <div id="trim-active-span" class="trim-active-span"></div>
             <div id="hover-guide" class="hover-guide" hidden></div>
             <div id="playhead-marker" class="playhead-marker">
@@ -268,6 +269,14 @@
               <md-outlined-text-field id="input-trim-start" label="Start (s)" type="number" step="any" value="0" disabled></md-outlined-text-field>
               <md-outlined-text-field id="input-trim-end" label="End (s)" type="number" step="any" value="0" disabled></md-outlined-text-field>
             </div>
+
+            <div class="segment-actions">
+              <md-outlined-button id="btn-add-segment" type="button" title="Keep the current trim range as a segment" disabled>Add segment</md-outlined-button>
+              <md-outlined-button id="btn-cut-out" type="button" title="Remove the current trim range and keep everything else" disabled>Cut out</md-outlined-button>
+              <md-text-button id="btn-clear-segments" type="button" disabled>Clear</md-text-button>
+            </div>
+            <p id="segment-summary" class="segment-summary md-typescale-body-small" hidden></p>
+            <ul id="segment-list" class="segment-list" aria-label="Kept segments"></ul>
           </div>
         </details>
 
@@ -284,6 +293,12 @@
 
           <div class="section-body">
             <div class="form-stack">
+              <md-outlined-select id="select-preset" label="Preset" value="custom">
+                <md-select-option value="custom" selected>
+                  <div slot="headline">Custom</div>
+                </md-select-option>
+              </md-outlined-select>
+
               <md-outlined-select id="select-format" label="Format" value="video">
                 <md-select-option value="video" selected>
                   <div slot="headline">Video (MP4)</div>
@@ -293,6 +308,9 @@
                 </md-select-option>
                 <md-select-option value="webm">
                   <div slot="headline">WebM (VP9, two-pass)</div>
+                </md-select-option>
+                <md-select-option value="audio">
+                  <div slot="headline">Audio only</div>
                 </md-select-option>
               </md-outlined-select>
 
@@ -319,32 +337,94 @@
                 </md-outlined-select>
               </div>
 
-              <div id="video-options" class="form-stack">
-              <md-outlined-select id="select-encoder" label="Encoder" value="libx264">
-                <md-select-option value="libx264" selected>
-                  <div slot="headline">Software H.264 (libx264)</div>
-                </md-select-option>
-              </md-outlined-select>
-
-              <div class="field">
-                <div class="field-label-row">
-                  <label for="input-crf">Quality (CRF)</label>
-                  <span id="crf-value" class="tabular">18</span>
-                </div>
-                <md-slider id="input-crf" min="10" max="32" step="1" value="18" labeled></md-slider>
+              <div id="audio-options" class="form-stack" hidden>
+                <md-outlined-select id="select-audio-format" label="Audio format" value="mp3">
+                  <md-select-option value="mp3" selected>
+                    <div slot="headline">MP3 (VBR ~190 kbps)</div>
+                  </md-select-option>
+                  <md-select-option value="m4a">
+                    <div slot="headline">M4A (AAC 192k)</div>
+                  </md-select-option>
+                  <md-select-option value="opus">
+                    <div slot="headline">Opus (128k)</div>
+                  </md-select-option>
+                </md-outlined-select>
               </div>
 
-              <md-outlined-select id="select-audio" label="Audio" value="copy">
-                <md-select-option value="copy" selected>
-                  <div slot="headline">Copy original stream</div>
-                </md-select-option>
-                <md-select-option value="aac">
-                  <div slot="headline">Re-encode AAC 192k</div>
-                </md-select-option>
-                <md-select-option value="mute">
-                  <div slot="headline">Remove audio (mute)</div>
-                </md-select-option>
-              </md-outlined-select>
+              <div id="video-options" class="form-stack">
+                <md-outlined-select id="select-encoder" label="Encoder" value="libx264">
+                  <md-select-option value="libx264" selected>
+                    <div slot="headline">Software H.264 (libx264)</div>
+                  </md-select-option>
+                </md-outlined-select>
+
+                <md-outlined-select id="select-rate-mode" label="Rate control" value="crf">
+                  <md-select-option value="crf" selected>
+                    <div slot="headline">Constant quality (CRF)</div>
+                  </md-select-option>
+                  <md-select-option value="size">
+                    <div slot="headline">Target file size (two-pass)</div>
+                  </md-select-option>
+                </md-outlined-select>
+
+                <div id="crf-field" class="field">
+                  <div class="field-label-row">
+                    <label for="input-crf">Quality (CRF)</label>
+                    <span id="crf-value" class="tabular">18</span>
+                  </div>
+                  <md-slider id="input-crf" min="10" max="32" step="1" value="18" labeled></md-slider>
+                </div>
+
+                <div id="size-field" class="form-stack" hidden>
+                  <md-outlined-text-field id="input-video-size" label="Target size (MB)" title="Two-pass H.264. Audio is re-encoded as AAC 128k. Simple footage may land well under the target." type="number" step="any" value="8"></md-outlined-text-field>
+                </div>
+
+                <md-outlined-select id="select-audio" label="Audio" value="copy">
+                  <md-select-option value="copy" selected>
+                    <div slot="headline">Copy original stream</div>
+                  </md-select-option>
+                  <md-select-option value="aac">
+                    <div slot="headline">Re-encode AAC 192k</div>
+                  </md-select-option>
+                  <md-select-option value="mute">
+                    <div slot="headline">Remove audio (mute)</div>
+                  </md-select-option>
+                </md-outlined-select>
+              </div>
+
+              <div id="transform-options" class="form-stack">
+                <md-outlined-text-field id="input-max-dim" label="Max side (px)" title="Downscale so the longer side is at most this; 0 keeps the cropped size" type="number" step="any" value="0"></md-outlined-text-field>
+                <div class="coord-grid">
+                  <md-outlined-text-field id="input-speed" label="Speed (×)" title="Playback speed; audio pitch is preserved" type="number" step="any" value="1"></md-outlined-text-field>
+                  <md-outlined-text-field id="input-fps" label="FPS" title="0 keeps the source frame rate" type="number" step="any" value="0"></md-outlined-text-field>
+                </div>
+              </div>
+
+              <div id="orient-options" class="form-stack">
+                <md-outlined-select id="select-rotate" label="Rotate output" value="0">
+                  <md-select-option value="0" selected>
+                    <div slot="headline">None</div>
+                  </md-select-option>
+                  <md-select-option value="90">
+                    <div slot="headline">90° clockwise</div>
+                  </md-select-option>
+                  <md-select-option value="180">
+                    <div slot="headline">180°</div>
+                  </md-select-option>
+                  <md-select-option value="270">
+                    <div slot="headline">90° counter-clockwise</div>
+                  </md-select-option>
+                </md-outlined-select>
+                <div class="checkbox-pair">
+                  <label class="checkbox-row">
+                    <md-checkbox id="chk-flip-h" touch-target="wrapper"></md-checkbox>
+                    <span>Flip horizontal</span>
+                  </label>
+                  <label class="checkbox-row">
+                    <md-checkbox id="chk-flip-v" touch-target="wrapper"></md-checkbox>
+                    <span>Flip vertical</span>
+                  </label>
+                </div>
               </div>
 
               <md-outlined-text-field
@@ -391,6 +471,7 @@
 
           <div class="section-body">
             <pre class="command-box"><code id="ffmpeg-cmd" translate="no">Open a video to preview command…</code></pre>
+            <p id="size-estimate" class="size-estimate md-typescale-body-small" role="status" hidden></p>
           </div>
         </details>
 

@@ -869,3 +869,94 @@ details:not([open]) > .section-header .chevron-open {
     transition: none;
   }
 }
+
+/* Export options: flip checkboxes, size estimate */
+.checkbox-pair {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: var(--space-2);
+}
+
+.size-estimate {
+  margin: var(--space-2) 0 0;
+  color: var(--md-sys-color-on-surface-variant);
+}
+
+/* Keep-segments: list under the trim fields and blocks on the timeline */
+.segment-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  margin-top: var(--space-4);
+}
+
+.segment-summary {
+  margin: var(--space-2) 0 0;
+  color: var(--md-sys-color-on-surface-variant);
+}
+
+.segment-list {
+  list-style: none;
+  margin: var(--space-2) 0 0;
+  padding: 0;
+  display: grid;
+  gap: var(--space-1);
+}
+
+.segment-item {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-1) var(--space-2);
+  border-radius: var(--md-sys-shape-corner-small);
+  background: var(--md-sys-color-surface-container-high);
+}
+
+.segment-load,
+.segment-remove {
+  border: 0;
+  background: none;
+  color: var(--md-sys-color-primary);
+  font: inherit;
+  font-size: var(--md-sys-typescale-body-medium-size);
+  line-height: var(--md-sys-typescale-body-medium-line-height);
+  cursor: pointer;
+  padding: var(--space-1);
+  border-radius: var(--md-sys-shape-corner-extra-small);
+}
+
+.segment-load {
+  font-family: var(--font-mono);
+}
+
+.segment-len {
+  margin-left: auto;
+  color: var(--md-sys-color-on-surface-variant);
+  font-size: var(--md-sys-typescale-body-small-size);
+}
+
+.segment-remove {
+  color: var(--md-sys-color-on-surface-variant);
+}
+
+.segment-load:focus-visible,
+.segment-remove:focus-visible {
+  outline: 2px solid var(--md-sys-color-primary);
+  outline-offset: 1px;
+}
+
+.segment-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.segment-block {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  background: color-mix(in srgb, var(--md-sys-color-tertiary) 32%, transparent);
+  border-left: 2px solid var(--md-sys-color-tertiary);
+  border-right: 2px solid var(--md-sys-color-tertiary);
+}
