@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="color-scheme" content="dark">
+  <meta name="color-scheme" content="dark light">
   <meta name="theme-color" content="#121216">
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><rect x='2' y='2' width='12' height='12' fill='none' stroke='%239f86ff' stroke-width='2.5' rx='1.5'/></svg>">
   <title>crop — Interactive Video Cropper</title>
@@ -13,6 +13,8 @@
   <script type="module" src="/static/vendor/material-web.js"></script>
 
   <link rel="stylesheet" href="/static/styles.css">
+  <link rel="stylesheet" href="/static/themes.css">
+  <script src="/static/theme_boot.js"></script>
 </head>
 <body class="md-typescale-body-medium">
   <div id="drop-overlay" class="drop-overlay" hidden aria-hidden="true">
@@ -61,6 +63,10 @@
         <md-icon slot="icon" aria-hidden="true">info</md-icon>
         Info
       </md-text-button>
+
+      <md-icon-button id="btn-settings" class="topbar-settings" type="button" aria-label="Appearance settings" title="Appearance">
+        <md-icon aria-hidden="true">settings</md-icon>
+      </md-icon-button>
     </header>
 
     <main class="workspace">
@@ -568,6 +574,58 @@
       <md-text-button id="btn-batch-cancel" type="button" hidden>Cancel batch</md-text-button>
       <md-text-button id="btn-batch-close" type="button">Close</md-text-button>
       <md-filled-button id="btn-batch-start" type="button">Start batch</md-filled-button>
+    </div>
+  </md-dialog>
+
+  <md-dialog id="theme-dialog" aria-labelledby="theme-dialog-title">
+    <div slot="headline" id="theme-dialog-title">Appearance</div>
+    <div slot="content" class="theme-content">
+      <section class="theme-section" aria-labelledby="theme-mode-label">
+        <h3 id="theme-mode-label" class="theme-heading md-typescale-title-small">Mode</h3>
+        <md-chip-set id="mode-chips" aria-label="Colour mode">
+          <md-filter-chip label="System" data-mode="system"></md-filter-chip>
+          <md-filter-chip label="Light" data-mode="light"></md-filter-chip>
+          <md-filter-chip label="Dark" data-mode="dark" selected></md-filter-chip>
+        </md-chip-set>
+      </section>
+
+      <section class="theme-section" aria-labelledby="theme-colour-label">
+        <h3 id="theme-colour-label" class="theme-heading md-typescale-title-small">Colour</h3>
+        <div id="palette-grid" class="palette-grid" role="radiogroup" aria-labelledby="theme-colour-label">
+          <button type="button" class="theme-swatch" role="radio" aria-checked="true" aria-label="Lavender" data-palette="lavender"><span class="swatch-dot"></span><span class="swatch-name">Lavender</span></button>
+          <button type="button" class="theme-swatch" role="radio" aria-checked="false" aria-label="Blue" data-palette="blue"><span class="swatch-dot"></span><span class="swatch-name">Blue</span></button>
+          <button type="button" class="theme-swatch" role="radio" aria-checked="false" aria-label="Teal" data-palette="teal"><span class="swatch-dot"></span><span class="swatch-name">Teal</span></button>
+          <button type="button" class="theme-swatch" role="radio" aria-checked="false" aria-label="Green" data-palette="green"><span class="swatch-dot"></span><span class="swatch-name">Green</span></button>
+          <button type="button" class="theme-swatch" role="radio" aria-checked="false" aria-label="Amber" data-palette="amber"><span class="swatch-dot"></span><span class="swatch-name">Amber</span></button>
+          <button type="button" class="theme-swatch" role="radio" aria-checked="false" aria-label="Coral" data-palette="coral"><span class="swatch-dot"></span><span class="swatch-name">Coral</span></button>
+          <button type="button" class="theme-swatch" role="radio" aria-checked="false" aria-label="Rose" data-palette="rose"><span class="swatch-dot"></span><span class="swatch-name">Rose</span></button>
+        </div>
+      </section>
+    </div>
+    <div slot="actions">
+      <md-text-button id="btn-show-shortcuts" type="button">Keyboard shortcuts</md-text-button>
+      <md-text-button id="btn-theme-close" type="button">Close</md-text-button>
+    </div>
+  </md-dialog>
+
+  <md-dialog id="shortcuts-dialog" aria-labelledby="shortcuts-dialog-title">
+    <div slot="headline" id="shortcuts-dialog-title">Keyboard shortcuts</div>
+    <div slot="content">
+      <table class="shortcut-table">
+        <tbody>
+          <tr><th scope="row"><kbd>Space</kbd></th><td>Play / pause</td></tr>
+          <tr><th scope="row"><kbd>I</kbd> / <kbd>O</kbd></th><td>Set trim start / end at the playhead</td></tr>
+          <tr><th scope="row"><kbd>,</kbd> / <kbd>.</kbd></th><td>Step one frame back / forward</td></tr>
+          <tr><th scope="row"><kbd>S</kbd></th><td>Save the current frame (cropped) as a PNG</td></tr>
+          <tr><th scope="row"><kbd>←</kbd><kbd>↑</kbd><kbd>→</kbd><kbd>↓</kbd></th><td>Nudge the crop box (while it is focused); hold <kbd>Shift</kbd> for 10 px</td></tr>
+          <tr><th scope="row"><kbd>Shift</kbd> drag</th><td>Lock the crop to 1:1 or to one axis</td></tr>
+          <tr><th scope="row"><kbd>Option</kbd> / <kbd>Alt</kbd> drag</th><td>Draw or resize the crop from its centre</td></tr>
+          <tr><th scope="row"><kbd>?</kbd></th><td>Show this list</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div slot="actions">
+      <md-text-button id="btn-shortcuts-close" type="button">Close</md-text-button>
     </div>
   </md-dialog>
 

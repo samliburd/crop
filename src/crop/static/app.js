@@ -1,5 +1,6 @@
 import { CropOverlay, parseAspectRatio } from '/static/crop_overlay.js';
 import { TrimBar, formatTime } from '/static/trim_bar.js';
+import { initThemeSettings } from '/static/theme.js';
 
 const FORMAT_EXT = { gif: '.gif', webm: '.webm', video: '.mp4' };
 const FORMAT_LABEL = { video: 'Export Video', gif: 'Export GIF', webm: 'Export WebM', audio: 'Export Audio' };
@@ -74,6 +75,12 @@ const el = {
   segmentSummary: document.getElementById('segment-summary'),
   segmentList: document.getElementById('segment-list'),
   segmentLayer: document.getElementById('segment-layer'),
+  btnSettings: document.getElementById('btn-settings'),
+  themeDialog: document.getElementById('theme-dialog'),
+  btnThemeClose: document.getElementById('btn-theme-close'),
+  btnShowShortcuts: document.getElementById('btn-show-shortcuts'),
+  shortcutsDialog: document.getElementById('shortcuts-dialog'),
+  btnShortcutsClose: document.getElementById('btn-shortcuts-close'),
   btnBatch: document.getElementById('btn-batch'),
   batchDialog: document.getElementById('batch-dialog'),
   batchPaths: document.getElementById('batch-paths'),
@@ -1408,6 +1415,21 @@ el.btnDetectCrop.addEventListener('click', async () => {
   }
 });
 
+// Appearance (mode + Material colour palette) and the shortcut reference
+initThemeSettings({
+  dialog: el.themeDialog,
+  openButton: el.btnSettings,
+  modeChips: [...document.querySelectorAll('#mode-chips md-filter-chip')],
+  swatches: [...document.querySelectorAll('.theme-swatch')],
+  announce,
+});
+el.btnThemeClose.addEventListener('click', () => el.themeDialog.close());
+el.btnShortcutsClose.addEventListener('click', () => el.shortcutsDialog.close());
+el.btnShowShortcuts.addEventListener('click', () => {
+  el.themeDialog.close();
+  el.shortcutsDialog.show();
+});
+
 // Global Keyboard Shortcuts (outside text inputs / Material fields)
 document.addEventListener('keydown', (event) => {
   const tag = event.target.tagName.toLowerCase();
@@ -1416,6 +1438,10 @@ document.addEventListener('keydown', (event) => {
     tag.startsWith('md-') && !tag.endsWith('-button') ||
     event.target === el.cropBox
   ) {
+    return;
+  }
+  if (event.key === '?') {
+    el.shortcutsDialog.show();
     return;
   }
   if (!state.video) return;
