@@ -48,7 +48,7 @@ sequenceDiagram
 | `BROWSER_8BIT_PIX_FMTS` | `probe.py` | `frozenset({"yuv420p", "yuvj420p", "nv12"})` | 8-bit 4:2:0 pixel formats supported across major browsers. |
 | `BROWSER_AUDIO_CODECS` | `probe.py` | `frozenset({"aac", "mp3", "opus", "vorbis", "flac", "pcm_s16le"})` | Audio streams that do not break native `<video>` playback. |
 | `ProbeError` | `probe.py` | `class ProbeError(RuntimeError)` | Raised on missing files, invalid `ffprobe` exit/JSON, or audio-only inputs. |
-| `VideoMetadata` | `probe.py` | Frozen dataclass (`slots=True`) | Holds `path`, `filename`, `size_bytes`, `container_format`, `duration`, `raw_width`, `raw_height`, `rotation`, `display_width`, `display_height`, `fps`, `video_codec`, `pix_fmt`, `has_audio`, `audio_codec`, `browser_playable`. |
+| `VideoMetadata` | `probe.py` | Frozen dataclass (`slots=True`) | Holds `path`, `filename`, `size_bytes`, `container_format`, `duration`, `raw_width`, `raw_height`, `rotation`, `display_width`, `display_height`, `fps`, `video_codec`, `pix_fmt`, `has_audio`, `audio_codec`, `browser_playable`, `hdr`, `color_transfer`, `color_primaries`. |
 | `EncoderName` / `VALID_ENCODERS` | `command.py` | `Literal["libx264", "h264_videotoolbox", "hevc_videotoolbox"]` | Supported output video encoders. |
 | `AudioMode` / `VALID_AUDIO_MODES` | `command.py` | `Literal["copy", "aac", "mute"]` | Supported output audio handling strategies. |
 | `VALID_PRESETS` | `command.py` | `frozenset` of 9 x264 speed presets | Whitelisted `-preset` values (`ultrafast` through `veryslow`). |
@@ -93,6 +93,10 @@ All of this lives in the pure `command.py` and is shared by `/api/export/command
 | `parse_probe_json` | `probe.py` | `(payload: dict[str, Any], path: Path) -> VideoMetadata` | Pure parser mapping `ffprobe` JSON to `VideoMetadata`; swaps `display_width`/`display_height` for `90`/`270` rotations and defaults unknown FPS to `30.0`. |
 | `probe_video` | `probe.py` | `(path: Path) -> VideoMetadata` | Synchronous `subprocess.run()` wrapper around `ffprobe` used by CLI startup and tests. |
 | `async_probe_video` | `probe.py` | `async (path: Path) -> VideoMetadata` | Non-blocking `asyncio.create_subprocess_exec()` wrapper used by Starlette routes and lifespan. |
+| `is_hdr_stream` | `probe.py` | `(video_stream: dict) -> bool` | PQ (`smpte2084`) or HLG (`arib-std-b67`) transfer, or BT.2020 primaries without an SDR transfer tag. Sets `VideoMetadata.hdr`. |
+| `async_probe_payload` | `probe.py` | `async (path) -> dict` | Raw `ffprobe` JSON with `-show_chapters` for the detailed info report. |
+| `build_media_report` | `probe.py` | `(payload, display_name, size_bytes=0) -> list[dict]` | Pure MediaInfo-style report: `General`, `Video`, `Audio`, `Text`, `Other`, `Menu` sections of `[label, value]` rows. |
+| `PacketStats`, `packet_probe_args`, `parse_packet_stats`, `async_packet_stats` | `probe.py` | `(path, *, start=None, length=None)` | Packet sizes and keyframe flags per stream (whole file or one window), read without decoding; used by the measured size estimate. |
 | `_snap_even_down` | `command.py` | `(value: int, minimum: int = 2) -> int` | Masks `value & ~1` and clamps at `minimum` to satisfy `yuv420p` even-dimension constraints. |
 | `normalize_crop` | `command.py` | `(crop: CropSpec, frame_width: int, frame_height: int, *, even_snap: bool = True) -> CropSpec` | Clamps `x`, `y`, `w`, `h` within `[0..frame_width, 0..frame_height]` and snaps `w`/`h` to even multiples when `even_snap` is true. |
 | `normalize_trim` | `command.py` | `(trim: TrimSpec \| None, duration: float) -> TrimSpec \| None` | Clamps `[start, end]` to `[0, duration]`, rejects ranges `< 0.05 s`, and returns `None` when spanning the entire clip (`start <= 0.005` and `abs(duration - end) <= 0.02`). |

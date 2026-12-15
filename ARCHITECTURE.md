@@ -255,7 +255,6 @@ sequenceDiagram
 ## 5. Core Components
 
 <!-- BEGIN INCLUDE: docs/cli.md -->
-
 ### 5.1 `crop` CLI Entry Point (`src/crop/__init__.py`)
 
 - **Source File(s)**: [`src/crop/__init__.py`](./src/crop/__init__.py)
@@ -337,13 +336,11 @@ sequenceDiagram
   - `stdout`: Prints `"Serving video cropper at http://<host>:<port>"`.
   - `stderr`: Prints preflight errors (`"Error: Required tool(s) not found on PATH: ..."` or `ProbeError` details).
   - Exit Codes: `0` (clean server shutdown), `1` (missing `ffmpeg`/`ffprobe` or invalid positional `video` argument).
-
 <!-- END INCLUDE: docs/cli.md -->
 
 ---
 
 <!-- BEGIN INCLUDE: docs/ffmpeg.md -->
-
 ### 5.2 `crop.ffmpeg` Subpackage (`src/crop/ffmpeg/`)
 
 - **Source File(s)**: [`src/crop/ffmpeg/__init__.py`](./src/crop/ffmpeg/__init__.py), [`src/crop/ffmpeg/probe.py`](./src/crop/ffmpeg/probe.py), [`src/crop/ffmpeg/command.py`](./src/crop/ffmpeg/command.py), [`src/crop/ffmpeg/runner.py`](./src/crop/ffmpeg/runner.py)
@@ -394,7 +391,7 @@ sequenceDiagram
 | `BROWSER_8BIT_PIX_FMTS` | `probe.py` | `frozenset({"yuv420p", "yuvj420p", "nv12"})` | 8-bit 4:2:0 pixel formats supported across major browsers. |
 | `BROWSER_AUDIO_CODECS` | `probe.py` | `frozenset({"aac", "mp3", "opus", "vorbis", "flac", "pcm_s16le"})` | Audio streams that do not break native `<video>` playback. |
 | `ProbeError` | `probe.py` | `class ProbeError(RuntimeError)` | Raised on missing files, invalid `ffprobe` exit/JSON, or audio-only inputs. |
-| `VideoMetadata` | `probe.py` | Frozen dataclass (`slots=True`) | Holds `path`, `filename`, `size_bytes`, `container_format`, `duration`, `raw_width`, `raw_height`, `rotation`, `display_width`, `display_height`, `fps`, `video_codec`, `pix_fmt`, `has_audio`, `audio_codec`, `browser_playable`. |
+| `VideoMetadata` | `probe.py` | Frozen dataclass (`slots=True`) | Holds `path`, `filename`, `size_bytes`, `container_format`, `duration`, `raw_width`, `raw_height`, `rotation`, `display_width`, `display_height`, `fps`, `video_codec`, `pix_fmt`, `has_audio`, `audio_codec`, `browser_playable`, `hdr`, `color_transfer`, `color_primaries`. |
 | `EncoderName` / `VALID_ENCODERS` | `command.py` | `Literal["libx264", "h264_videotoolbox", "hevc_videotoolbox"]` | Supported output video encoders. |
 | `AudioMode` / `VALID_AUDIO_MODES` | `command.py` | `Literal["copy", "aac", "mute"]` | Supported output audio handling strategies. |
 | `VALID_PRESETS` | `command.py` | `frozenset` of 9 x264 speed presets | Whitelisted `-preset` values (`ultrafast` through `veryslow`). |
@@ -403,6 +400,31 @@ sequenceDiagram
 | `ExportOptions` | `command.py` | Frozen dataclass (`encoder="libx264"`, `crf=18`, `preset="medium"`, `audio_mode="copy"`, `even_snap=True`, `overwrite=False`, `output_format="video"`, `gif_max_dimension=480`, `gif_fps=15`, `gif_speed=1`, `gif_denoise="off"`, `webm_target_kb=4000`) | Validated encoding options (`__post_init__` checks encoder, audio mode, preset, `0 <= crf <= 51`, format, GIF ranges, and `1 <= webm_target_kb`). |
 | `JobStatus` | `runner.py` | `Literal["queued", "running", "completed", "failed", "cancelled"]` | Export lifecycle state machine states. |
 | `ExportJob` | `runner.py` | Dataclass (`slots=True`) | Tracks `job_id`, `video_id`, `output_path`, `command`, `target_duration`, progress telemetry (`progress`, `fps`, `speed`, `out_time`), `process`, and `_subscribers` SSE queues. |
+
+##### Export engine additions
+
+All of this lives in the pure `command.py` and is shared by `/api/export/command`, `/api/export` and `/api/batch`.
+
+| Feature | `ExportOptions` / helper | Behaviour |
+| :--- | :--- | :--- |
+| Presets | `EXPORT_PRESETS` (`GET /api/presets`) | Discord 10 MB / 50 MB, Slack GIF, WhatsApp, X/Twitter: bundles of format, size target, max dimension and fps. The UI applies them to the form; they are editable defaults, not enforced limits. |
+| Size-targeted MP4 | `rate_mode="size"`, `video_target_kb` | libx264 only. `build_x264_size_commands()` derives the video bitrate from the target size and output duration (AAC 128k reserved) and returns two passes via the shared `_two_pass_commands()`. |
+| Scale | `max_dimension` | Downscale-only `scale` (even-snapped cap, `-2` on the other side). Never upscales. |
+| Speed / fps | `speed`, `fps` | `setpts=PTS/speed` then `fps`; audio gets an `atempo` chain (each stage 0.5-2.0). Speed forces an AAC re-encode even when audio is `copy`. `-t` moves before `-i` when speed is not 1. |
+| Rotate / flip | `rotate`, `flip_h`, `flip_v` | Applied **after** `crop` so crop coordinates stay in the displayed frame; output-only (the preview is not rotated). |
+| Multiple segments | `normalize_segments()`, `resolve_cut()`, `_concat_graph()` | Segments are clamped, sorted and merged; a segment list covering the whole clip collapses to none. Exports use `trim`/`atrim` + `concat` in a filtergraph and no `-ss`/`-t`. |
+| Audio only | `output_format="audio"`, `audio_format` (`mp3`, `m4a`, `opus`) | `-vn` with `libmp3lame` / `aac` / `libopus`; the suffix is forced from the format (`forced_output_suffix()`). |
+| Size estimate | `estimate_output_size_kb()`, `export_output_duration()` | Exact for size targets; a rough guess otherwise: CRF video scales the source bitrate by crop area, downscale cap, fps, speed, encoder and x264 preset; GIF by pixels × fps; audio by its fixed bitrate. Returned by the preview endpoint as `estimated_kb` / `estimate_kind`. |
+| Web-safe output | `web_safe` (default on), `_web_output_args()` | Video and WebM only. `-map_metadata -1 -map_chapters -1 -sn -dn`, `+bitexact` (no encoder/library tags), `-max_muxing_queue_size 1024`, `-profile:v high` for H.264, and stereo 48 kHz AAC whenever audio is re-encoded (`_aac_args()`). Platforms such as Discord and X reject some embedded subtitle/data tracks and odd metadata atoms. |
+| HDR to SDR | `tonemap` (default on), `source_hdr`, `HDR_TONEMAP_FILTERS` | `source_hdr` comes from the probe (`is_hdr_stream()`: PQ/HLG transfer, or BT.2020 primaries without an SDR transfer). The video chain gains `zscale` linearise, float RGB, BT.709 primaries, Hable `tonemap`, limited-range BT.709, `yuv420p`, `sidedata=mode=delete` right after `crop`, and the output is tagged `-colorspace/-color_primaries/-color_trc bt709 -color_range tv`. Not applied to GIF or audio. Needs ffmpeg built with libzimg (`zscale`). |
+| Full-frame crop | `crop_is_full_frame()`, `_Context.crop_active` | A crop covering the whole frame emits no `crop=` stage (and no `-vf` at all when nothing else is filtering), for video, WebM and GIF. |
+| Measured estimate | `plan_estimate_samples()`, `build_estimate_command()`, `measured_size_kb()` | Test-encodes three 2 s windows (centred at 15/50/85 % of the kept footage, inside the kept segments; clips of about 7 s or less are encoded whole) with the real settings, then extrapolates to the full output (`extrapolate_size_kb()`). Two corrections, both read from container packets via `ffprobe` (no decoding): delta frames are extrapolated per frame while keyframes are added back at the realistic count (one per 250 frames), because a 2 s sample holds a whole keyframe; and the source's overall bitrate (input file size / duration) is compared with its bitrate inside the sampled windows, scaling the result by that ratio to the power 0.25 (clamped) so unrepresentative samples are pulled back. Intra-only output (GIF) skips the keyframe model, and a clip that was sampled whole returns its real size. Speed is accounted for. Checked on a 1080p 21 s clip over five settings, the error is -3 to -5 % (plain extrapolation was +9 to +56 %). Size targets, WebM and audio-only are exact or fixed and are not measured. |
+| Crop as percent | `crop_from_percent()` | Used by batch export to resolve a crop box against each file's own dimensions. |
+| Snapshot | `build_snapshot_command()` | Single cropped PNG frame (`-frames:v 1`), seeked before `-i`. |
+| Border detection | `build_cropdetect_command()`, `parse_cropdetect_output()` | `cropdetect` over three sample windows (15/50/80%); the last `crop=` per window is merged into a bounding box. |
+| Timeline images | `build_thumbnail_strip_command()`, `build_waveform_command()` | Thumbnail strip: one fast-seeked input per tile joined with `hstack`. Waveform: `showwavespic`, white on black (tinted in CSS with a luminance mask). |
+
+`FFmpegRunner` also owns the batch queue (`Batch`, `BatchItem`, `start_batch()`, `cancel_batch()`: sequential, one failure does not stop the rest), `build_artifact()` (shared, shielded task writing a temp file then atomic `replace()` for timeline images), `run_command()`, and `recent_jobs()` for the history panel. `ExportJob` snapshots carry `pass_index`, `pass_count`, `output_size`, `label` and `created_at`. `shutdown()` cancels batch tasks and artifact tasks before running jobs.
 
 #### Symbol & Function Inventory
 
@@ -414,6 +436,10 @@ sequenceDiagram
 | `parse_probe_json` | `probe.py` | `(payload: dict[str, Any], path: Path) -> VideoMetadata` | Pure parser mapping `ffprobe` JSON to `VideoMetadata`; swaps `display_width`/`display_height` for `90`/`270` rotations and defaults unknown FPS to `30.0`. |
 | `probe_video` | `probe.py` | `(path: Path) -> VideoMetadata` | Synchronous `subprocess.run()` wrapper around `ffprobe` used by CLI startup and tests. |
 | `async_probe_video` | `probe.py` | `async (path: Path) -> VideoMetadata` | Non-blocking `asyncio.create_subprocess_exec()` wrapper used by Starlette routes and lifespan. |
+| `is_hdr_stream` | `probe.py` | `(video_stream: dict) -> bool` | PQ (`smpte2084`) or HLG (`arib-std-b67`) transfer, or BT.2020 primaries without an SDR transfer tag. Sets `VideoMetadata.hdr`. |
+| `async_probe_payload` | `probe.py` | `async (path) -> dict` | Raw `ffprobe` JSON with `-show_chapters` for the detailed info report. |
+| `build_media_report` | `probe.py` | `(payload, display_name, size_bytes=0) -> list[dict]` | Pure MediaInfo-style report: `General`, `Video`, `Audio`, `Text`, `Other`, `Menu` sections of `[label, value]` rows. |
+| `PacketStats`, `packet_probe_args`, `parse_packet_stats`, `async_packet_stats` | `probe.py` | `(path, *, start=None, length=None)` | Packet sizes and keyframe flags per stream (whole file or one window), read without decoding; used by the measured size estimate. |
 | `_snap_even_down` | `command.py` | `(value: int, minimum: int = 2) -> int` | Masks `value & ~1` and clamps at `minimum` to satisfy `yuv420p` even-dimension constraints. |
 | `normalize_crop` | `command.py` | `(crop: CropSpec, frame_width: int, frame_height: int, *, even_snap: bool = True) -> CropSpec` | Clamps `x`, `y`, `w`, `h` within `[0..frame_width, 0..frame_height]` and snaps `w`/`h` to even multiples when `even_snap` is true. |
 | `normalize_trim` | `command.py` | `(trim: TrimSpec \| None, duration: float) -> TrimSpec \| None` | Clamps `[start, end]` to `[0, duration]`, rejects ranges `< 0.05 s`, and returns `None` when spanning the entire clip (`start <= 0.005` and `abs(duration - end) <= 0.02`). |
@@ -432,7 +458,7 @@ sequenceDiagram
 
 #### CLI Flag & Option Mapping Matrix
 
-| `ExportOptions` | `command.py` | Frozen dataclass (`encoder="libx264"`, `crf=18`, `preset="medium"`, `audio_mode="copy"`, `even_snap=True`, `overwrite=False`, `output_format="video"`, `gif_max_dimension=480`, `gif_fps=15`, `gif_speed=1`, `gif_denoise="off"`, `webm_target_kb=4000`) | Validated encoding options (`__post_init__` checks encoder, audio mode, preset, `0 <= crf <= 51`, format, GIF ranges, and `1 <= webm_target_kb`). |
+| `ExportOptions` / `CropSpec` / `TrimSpec` Field | Valid Values / Default | Mapped `ffmpeg` CLI Arguments |
 | :--- | :--- | :--- |
 | `options.overwrite` | `bool` (default `False`) | `-y` when `True`, `-n` when `False`. |
 | `include_progress` | `bool` (default `False`) | `-progress pipe:1 -nostats` when `True` (set on `/api/export`, omitted on `/api/export/command`). |
@@ -452,13 +478,11 @@ sequenceDiagram
 - **MKV vs WebM Container Disambiguation**: `ffprobe` reports `format_name="matroska,webm"` for both `.mkv` and `.webm` files. `_is_browser_playable()` checks `path.suffix.lower()` alongside codec and 8-bit `pix_fmt` so `.mkv` files properly trigger proxy fallback rather than failing inside `<video>`.
 - **Backpressure-Safe SSE Queues**: `ExportJob.notify()` caps each subscriber queue at `maxsize=64` and evicts the oldest snapshot if a slow client lags behind `ffmpeg`'s progress cadence, preventing memory leaks during long encodes.
 - **Process Cleanup**: `cancel_export()` deletes any partially written `output_path` after `terminate()`/`kill()` completes, and `shutdown()` cancels all pending proxy tasks and active export jobs on server exit.
-
 <!-- END INCLUDE: docs/ffmpeg.md -->
 
 ---
 
 <!-- BEGIN INCLUDE: docs/registry.md -->
-
 ### 5.3 `crop.registry` Module (`src/crop/registry.py`)
 
 - **Source File(s)**: [`src/crop/registry.py`](./src/crop/registry.py)
@@ -517,13 +541,11 @@ flowchart TD
 
 - **Path Privacy for Browser Uploads**: `VideoEntry.to_dict()` intentionally returns `source_path: None` when `source_kind == "upload"`, hiding the ephemeral `/var/folders/.../crop-session-*/uploads/` filesystem path from the UI path bar while routing `/api/videos/{video_id}/stream` and exports directly to `metadata.path` on the server.
 - **No Silent Overwrites**: `suggest_output_path()` probes existence via `Path.exists()` so default export targets never overwrite an earlier export unless the user explicitly checks "Overwrite existing output file" in the UI.
-
 <!-- END INCLUDE: docs/registry.md -->
 
 ---
 
 <!-- BEGIN INCLUDE: docs/server.md -->
-
 ### 5.4 `crop.server` Module (`src/crop/server.py`)
 
 - **Source File(s)**: [`src/crop/server.py`](./src/crop/server.py)
@@ -590,7 +612,9 @@ sequenceDiagram
 | `_parse_range_header` | `(range_header: str, file_size: int) -> tuple[int, int] \| None` | Parses `bytes=start-end`, `bytes=start-`, and suffix `bytes=-N` ranges; returns `None` if malformed or unsatisfiable. |
 | `_iter_file_range` | `async (path: Path, start: int, end: int, request: Request \| None = None) -> AsyncIterator[bytes]` | Seeks to `start` and yields `CHUNK_SIZE` blocks (read in a worker thread) up to inclusive byte `end`, returning early once `request.is_disconnected()` so aborted browser range requests stop reading and writing immediately. |
 | `_range_file_response` | `(request: Request, file_path: Path) -> Response` | Emits `200` (full stream), `206` (`Content-Range` + `Accept-Ranges: bytes`), `404`, or `416`. |
-| `_parse_export_payload` | `(payload: dict[str, Any], entry: VideoEntry) -> tuple[CropSpec, TrimSpec \| None, ExportOptions, Path]` | Extracts and validates crop, trim, encoder, audio, overwrite, and output path; raises `ValueError` if output equals source. |
+| `_parse_options` | `(payload: dict[str, Any]) -> ExportOptions` | Builds validated `ExportOptions` (format, rate mode, scale, speed, fps, rotate/flip, audio format, presets-derived fields). Shared by single and batch export. |
+| `_parse_export_payload` | `(payload: dict[str, Any], entry: VideoEntry) -> tuple[CropSpec, TrimSpec \| None, list[TrimSpec], ExportOptions, Path]` | Extracts and validates crop, trim, segments, options and output path (forced suffix for audio/gif/webm); raises `ValueError` if output equals source. |
+| `_unique_path` | `(path: Path, reserved: set[Path]) -> Path` | Picks the first unused `<stem>_N` name, also avoiding names already claimed by earlier items of the same batch. |
 | `create_app` | `(initial_video: Path \| None = None) -> Starlette` | Builds the Starlette ASGI app with lifespan hooks, API route closures, and `/static` mount. |
 
 #### HTTP API Route Matrix
@@ -611,6 +635,18 @@ sequenceDiagram
 | `POST /api/export` | Export JSON payload | `202` `ExportJob` snapshot, `400` on validation error, `404` on unknown video, or `409` on existing file without `overwrite=true`. |
 | `GET /api/export/{job_id}/progress` | Path `job_id` | `200` `text/event-stream` SSE snapshots until terminal job state, or `404`. |
 | `POST /api/export/{job_id}/cancel` | Path `job_id` | Terminates active `ffmpeg` job and returns updated `ExportJob` snapshot (`404` if unknown). |
+| `GET /api/presets` | None | `200` `{ presets }` from `EXPORT_PRESETS`. |
+| `POST /api/videos/{video_id}/snapshot` | Export payload (crop) + `t` | Writes a cropped PNG next to the source (unique `_frame_<n>` name) and returns `{ output_path }`. |
+| `GET /api/videos/{video_id}/report` | None | MediaInfo-style sections (`General`, `Video`, `Audio`, `Text`, `Other`, `Menu`) from a fresh `ffprobe -show_format -show_streams -show_chapters`, built by the pure `build_media_report()`. Uploads show only their filename. |
+| `POST /api/export/estimate` | Same body as `/api/export/command` | Runs the sample encodes sequentially into temp files in the cache dir (always deleted), 120 s timeout each. Returns `{ estimated_kb, estimate_kind: "measured", sampled_seconds }`, or the exact target / fixed audio figure with `target` / `estimate` for modes that need no measuring. `422` if a sample encode fails. |
+| `GET /api/videos/{video_id}/output-suggestion` | Query `cropped=0|1`, `ext` | `{ output_path }`: collision-free default name for a cropped or uncropped export. |
+| `POST /api/videos/{video_id}/cropdetect` | None | Runs `cropdetect`; returns `{ crop }` or `{ crop: null }` when no borders are found. |
+| `GET /api/videos/{video_id}/timeline/thumbnails` | Query `tiles`, `aspect` | `image/jpeg` thumbnail strip (height `THUMB_HEIGHT = 36`), cached in `cache_dir`. |
+| `GET /api/videos/{video_id}/timeline/waveform` | Query `w` | `image/png` waveform, cached in `cache_dir`; `404` when the video has no audio. |
+| `GET /api/exports` | None | `200` `{ exports }` recent jobs from this session, newest first (history panel). |
+| `POST /api/batch` | JSON `{ paths, crop_percent, options, ... }` | `202` batch snapshot. Same settings for every file, crop as percent of each frame, full clips, unique outputs (`<stem>_cropped[_N]` with a crop, `<stem>_N` without) next to each source. |
+| `GET /api/batch/{batch_id}` | Path `batch_id` | `200` batch snapshot with per-item status and output size. |
+| `POST /api/batch/{batch_id}/cancel` | Path `batch_id` | Cancels the running item and skips the queued ones. |
 | `POST /api/reveal` | JSON `{ path }` | Runs `open -R <path>` on macOS (`501` on other OSes, `404` if missing). |
 | `GET /static/*` | Static asset path | Serves files from `STATIC_DIR` via Starlette `StaticFiles`. |
 
@@ -619,13 +655,11 @@ sequenceDiagram
 - **Source-File Protection**: `_parse_export_payload()` resolves both `output_path` and `meta.path` and raises `ValueError` if they are identical, preventing in-place truncation of the source video even when `overwrite=True` is enabled.
 - **No-Cache Index**: `GET /` serves `index.html` with `Cache-Control: no-store` so reloads during local development never serve stale HTML.
 - **Native macOS Integration**: `pick_local_file()` and `reveal_file()` invoke `osascript` and `open -R` asynchronously via `asyncio.create_subprocess_exec()` and gracefully return HTTP `501` on non-Darwin platforms so Linux/Windows clients fall back cleanly to browser file inputs.
-
 <!-- END INCLUDE: docs/server.md -->
 
 ---
 
 <!-- BEGIN INCLUDE: docs/frontend.md -->
-
 ### 5.5 `crop.static` Browser UI (`src/crop/static/`)
 
 - **Source File(s)**: [`src/crop/static/index.html`](./src/crop/static/index.html), [`src/crop/static/styles.css`](./src/crop/static/styles.css), [`src/crop/static/app.js`](./src/crop/static/app.js), [`src/crop/static/crop_overlay.js`](./src/crop/static/crop_overlay.js), [`src/crop/static/trim_bar.js`](./src/crop/static/trim_bar.js)
@@ -661,7 +695,61 @@ flowchart TD
 | `el` | `app.js` | DOM element reference map | Cached references to topbar, stage, transport, inspector, and export controls. |
 | `state` | `app.js` | Mutable UI state object | Tracks `video`, `usingProxy`, `usingFrameFallback`, `proxyPollTimer`, `commandTimer`, `activeJobId`, `exportEventSource`, `lastExportedPath`, `currentAspect`, and `frameFetchController`. |
 | `copyTimers` / `lastCopyMessage` | `app.js` | `WeakMap` / `string` | Manages copy feedback timeout and VoiceOver duplicate-message `\u00A0` disambiguation. |
-| `--md-sys-color-*` | `styles.css` | CSS custom properties on `:root` | Material Design 3 dark tonal tokens seeded around `rgb(159, 134, 255)` (`#9f86ff`) primary and `#121216` neutral surfaces. |
+| `--md-sys-color-*` | `styles.css` | CSS custom properties on `:root` | Hand-tuned Material Design 3 dark tokens seeded around `rgb(159, 134, 255)` (`#9f86ff`) primary and `#121216` neutral surfaces: the default "Lavender / Dark" theme. Other palettes override these from `themes.css`. |
+| `PALETTES` / `MODES` | `theme.js` | Arrays | Seven palettes (lavender, blue, teal, green, amber, coral, rose) and modes `system` / `light` / `dark`. Stored in `localStorage` key `crop.theme`. |
+
+#### Vendored assets (`static/vendor/`)
+
+The UI makes no external network requests. `@material/web`, Roboto and the icon font are committed under `src/crop/static/vendor/` and served by the existing `/static` mount:
+
+| File | Purpose |
+| :--- | :--- |
+| `material-web.entry.js` | Source entry: imports only the components the UI uses (filled/tonal/outlined/text buttons, icon-button, checkbox, chip-set, filter-chip, dialog, divider, icon, linear-progress, outlined-select, select-option, slider, outlined-text-field) plus the M3 typescale stylesheet. |
+| `material-web.js` | Minified ESM bundle built from the entry (~270 KB, ~58 KB gzipped). Loaded by `index.html` with `<script type="module">` and `modulepreload`. |
+| `fonts.css` | `@font-face` rules for the fonts below. |
+| `fonts/roboto-latin.woff2` | Roboto variable font, latin subset (weights 100-900). |
+| `fonts/material-symbols-outlined.woff2` | Material Symbols Outlined subset containing only `content_copy`, `content_cut`, `folder_open`, `info`, `keyboard_arrow_down`, `keyboard_arrow_right`, `settings`, `video_file`. |
+
+There is no Node tooling in the repo: no `package.json`, lockfile or `node_modules`. The bundle is a committed build artifact, regenerated only when a component or icon is added or `@material/web` is upgraded.
+
+**Rebuild the bundle** (run from a scratch directory outside the repo, so a stray `.pnp.cjs` in a parent directory cannot hijack module resolution):
+
+```sh
+B=$(mktemp -d) && cd "$B" && npm init -y >/dev/null && npm i @material/web esbuild
+cp <repo>/src/crop/static/vendor/material-web.entry.js entry.js
+./node_modules/.bin/esbuild entry.js --bundle --minify --format=esm --target=es2022 \
+  --legal-comments=none --outfile=<repo>/src/crop/static/vendor/material-web.js
+```
+
+**Add or change an icon**: icons are a fixed subset. Fetch a new one from `https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:opsz,wght,FILL,GRAD@20..24,400,0,0&icon_names=<comma-separated, alphabetical>&display=block` (send a modern Chrome `User-Agent` to get `woff2`), download the `src: url(...)` file to `fonts/material-symbols-outlined.woff2`, and update the glyph list in `fonts.css` and above. Component internals (chip check mark, select arrow, checkbox tick) are inline SVG and need no icon font.
+
+#### Themes
+
+`<html data-palette data-mode>` selects the colour set. `theme_boot.js` runs synchronously in `<head>` and applies the saved choice before first paint (no flash); `theme.js` (`initThemeSettings()`) drives the Appearance dialog opened by the settings icon button in the top bar: mode chips plus palette swatches. `System` follows `prefers-color-scheme` live. `index.html` declares `color-scheme: dark light` and `theme-color` follows the active surface colour.
+
+`themes.css` is **generated**, never hand-edited: for each palette it holds a light and a dark `--md-sys-color-*` token set from Material You's TonalSpot scheme (the Lavender + Dark pair is the base set in `styles.css`), plus the `.theme-swatch` colours for the picker. Regenerate from a scratch directory outside the repo (same rule as the bundle):
+
+```sh
+B=$(mktemp -d) && cd "$B" && npm init -y >/dev/null && npm i @material/material-color-utilities esbuild
+# gen-themes.mjs: for each seed, SchemeTonalSpot(Hct.fromInt(argbFromHex(seed)), isDark, 0) ->
+#   MaterialDynamicColors roles -> `:root[data-palette][data-mode] { --md-sys-color-*: ... }`
+./node_modules/.bin/esbuild gen-themes.mjs --bundle --platform=node --format=esm --outfile=gen.mjs
+node gen.mjs > <repo>/src/crop/static/themes.css
+```
+
+(Node cannot import the package's extensionless ESM directly, hence the esbuild step.) To add a palette, add a seed to the generator, a swatch button in `index.html` and the id to `PALETTES` in `theme.js`; `tests/test_static_assets.py` fails if they disagree. Overlays that sit on the video (`.crop-pill`, `.proxy-banner`) intentionally stay dark in every theme; everything else must use tokens (`color-mix()` for translucency), never colour literals.
+
+#### Editing, timeline and workflow UI
+
+- **Export settings**: preset select (`/api/presets`), format (Video / GIF / WebM / Audio only), rate mode (quality CRF or target size), max dimension, speed, fps, rotate and flip checkboxes. `syncFormatUI()` shows the option group for the chosen format; `buildOptionsPayload()` is the single place options are serialised. A live size estimate sits under the command preview; its **Measure** button (hidden for size targets and audio) calls `/api/export/estimate` and shows the measured figure until any export setting changes (`estimateKey()` is the payload minus output path/overwrite). After an export completes, an auto-managed output name is re-requested (`syncOutputName({ force: true })`) so `name_1.mp4` becomes `name_2.mp4`. A "Web-safe output" checkbox (and, only for HDR sources, "Tone-map HDR to SDR") sits under the orientation options for video/WebM. The section header has a Reset button (`resetExportSettings()`) that restores every export control to the value shipped in the markup, captured once at startup; the output path and the overwrite checkbox are left alone. The Info dialog has a Show more / Show less toggle that fetches `/api/videos/{id}/report` and renders the MediaInfo-style sections.
+- **Segments**: `#btn-add-segment` keeps the current In/Out range, `#btn-cut-out` removes it from the kept set, Clear resets. `subtractRange()` / `setSegments()` / `renderSegments()` maintain the list and the translucent blocks in `#segment-layer`.
+- **Trim precision**: all times display to the millisecond (`formatTime()` rounds to whole ms first). The `Clip: n.nnns` pill is a button: click it to type a duration and the trim end moves to `start + duration` (clamped to the clip; Enter/blur applies, Esc cancels) via `TrimBar.setClipLength()`.
+- **Transport layout**: `.transport-controls` is `justify-content: space-between` over two groups (`.transport-main` and `.trim-buttons`). They sit left and right on one line, and when the trim buttons no longer fit they wrap to their own line, where `space-between` left-aligns a lone item. There is no width breakpoint or auto margin to keep in sync with the content.
+- **Crop helpers**: Centre, Detect borders (`/cropdetect`), arrow-key nudging (Shift = 10 px) and Save frame (`S`, `/snapshot`).
+- **Timeline lanes**: a thumbnail strip and an audio waveform behind the trim bar, requested at the current lane width (ResizeObserver, 300 ms debounce).
+- **Recent exports**: `refreshHistory()` / `renderHistory()` list this session's jobs with copy-path and reveal actions.
+- **Batch**: top-bar `Batch…` opens a dialog (`#batch-dialog`) taking one path per line; it posts to `/api/batch` with the current settings and crop expressed as percentages (`batchCropPercent()`), then polls `/api/batch/{id}`.
+- **Shortcuts**: `?` opens the shortcut reference dialog (also linked from the Appearance dialog).
 
 #### Symbol & Function Inventory
 
@@ -696,7 +784,6 @@ flowchart TD
 - **Material Web Constraint Validation Safety**: All numeric `<md-outlined-text-field type="number">` inputs specify `step="any"` and omit static `min`/`max` attributes, preventing Material Web's `ElementInternals.setValidity()` from throwing `TypeError` during synchronous `disabled`/`value` transitions on decimal durations.
 - **Filter-Chip Single-Select Race Avoidance**: Clicking `<md-filter-chip>` triggers the element's internal toggle handler; `app.js` schedules `setActiveAspect()` via `queueMicrotask()` so single-select state deterministically overrides the internal toggle.
 - **Progressive Enhancements & Motion Accessibility**: `@media (prefers-reduced-motion: reduce)` disables CSS transitions.
-
 <!-- END INCLUDE: docs/frontend.md -->
 
 ---

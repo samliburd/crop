@@ -14,7 +14,10 @@ A local video cropper with a browser UI, powered by ffmpeg. Open a video, drag a
   - **WebM (VP9, two-pass):** pick a target file size and the bitrate is derived from the clip length, with Opus audio at 64 kbps.
   - **Audio only:** MP3, M4A (AAC) or Opus.
 - **Presets** for Discord (10 MB / 50 MB), Slack GIF, WhatsApp and X/Twitter. They just fill in the form, so tweak them freely.
-- **Resize, speed, fps, rotate and flip** options, with an estimated output size shown before you export.
+- **Resize, speed, fps, rotate and flip** options, with an estimated output size shown before you export. A **Measure** button test-encodes a few short samples with your real settings for a much closer prediction.
+- **Platform-friendly output:** web-safe exports strip metadata, chapters and subtitle/data tracks and use broadly accepted flags, and HDR sources can be tone-mapped to SDR (BT.709). Both are on by default for MP4 and WebM.
+- **Info dialog** with a **Show more** toggle for a MediaInfo-style breakdown of the container, video, audio and other streams.
+- **Smart output names:** `name_cropped.mp4` when you crop, otherwise `name_1.mp4`, `name_2.mp4` and so on; the name moves on after each export. Export Settings has a **Reset** button.
 - **Batch export:** run a list of files through the same settings, with the crop applied as a percentage of each frame.
 - **Recent exports** panel with copy-path and reveal actions.
 - **Appearance:** light, dark or system mode and seven Material colour themes, from the settings icon. Press `?` for the keyboard shortcuts.
