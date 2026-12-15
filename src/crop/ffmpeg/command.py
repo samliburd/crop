@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import os
 import shlex
 from dataclasses import dataclass
 from pathlib import Path
@@ -10,7 +11,7 @@ from typing import Literal
 
 EncoderName = Literal["libx264", "h264_videotoolbox", "hevc_videotoolbox"]
 AudioMode = Literal["copy", "aac", "mute"]
-OutputFormat = Literal["video", "gif"]
+OutputFormat = Literal["video", "gif", "webm"]
 
 VALID_ENCODERS: frozenset[str] = frozenset({"libx264", "h264_videotoolbox", "hevc_videotoolbox"})
 VALID_AUDIO_MODES: frozenset[str] = frozenset({"copy", "aac", "mute"})
@@ -19,7 +20,9 @@ GIF_DENOISE_FILTERS: dict[str, str | None] = {
     "light": "hqdn3d=4:4:6:6",
     "strong": "hqdn3d=8:6:10:9",
 }
-VALID_FORMATS: frozenset[str] = frozenset({"video", "gif"})
+VALID_FORMATS: frozenset[str] = frozenset({"video", "gif", "webm"})
+WEBM_AUDIO_KBPS = 64  # libopus bitrate; reserved out of the size budget when audio is kept
+MAX_WEBM_TARGET_KB = 10_000_000
 MAX_GIF_DIMENSION = 4096
 VALID_PRESETS: frozenset[str] = frozenset(
     {"ultrafast", "superfast", "veryfast", "faster", "fast", "medium", "slow", "slower", "veryslow"}
@@ -59,6 +62,7 @@ class ExportOptions:
     gif_fps: float = 15.0
     gif_speed: float = 1.0
     gif_denoise: str = "off"  # "off" | "light" | "strong": temporal denoise to shrink grainy GIFs
+    webm_target_kb: int = 4000  # two-pass VP9 target file size in KB (1 KB = 1000 bytes)
 
     def __post_init__(self) -> None:
         if self.encoder not in VALID_ENCODERS:
@@ -77,6 +81,8 @@ class ExportOptions:
             raise ValueError(f"GIF fps must be in (0, 60], got {self.gif_fps}")
         if self.gif_denoise not in GIF_DENOISE_FILTERS:
             raise ValueError(f"Unsupported GIF denoise level: {self.gif_denoise!r}")
+        if not (1 <= self.webm_target_kb <= MAX_WEBM_TARGET_KB):
+            raise ValueError(f"WebM target size must be 1..{MAX_WEBM_TARGET_KB} KB, got {self.webm_target_kb}")
         if not math.isfinite(self.gif_speed) or not (0 < self.gif_speed <= 16):
             raise ValueError(f"GIF speed must be in (0, 16], got {self.gif_speed}")
 
@@ -201,6 +207,8 @@ def build_export_command(
         Full `ffmpeg` argument list suitable for `subprocess` execution and `shlex.join`.
     """
     opts = options or ExportOptions()
+    if opts.output_format == "webm":
+        raise ValueError("WebM export is two-pass; use build_webm_commands() / build_export_commands().")
     # H.264/HEVC 4:2:0 encoders require even width and height.
     must_even_snap = opts.even_snap or opts.encoder in VALID_ENCODERS
     norm_crop = normalize_crop(crop, frame_width, frame_height, even_snap=must_even_snap)
@@ -297,6 +305,111 @@ def build_export_command(
 
     cmd.append(str(output))
     return cmd
+
+
+def calculate_webm_video_bitrate(clip_duration: float, target_kb: int, keep_audio: bool) -> int:
+    """Return the VP9 video bitrate (kbps) that fills `target_kb` over `clip_duration` seconds."""
+    total_kbps = int((target_kb * 8) / max(0.05, clip_duration))
+    video_kbps = total_kbps - WEBM_AUDIO_KBPS if keep_audio else total_kbps
+    if video_kbps <= 0:
+        raise ValueError("Target file size is too small for this clip duration.")
+    return video_kbps
+
+
+def build_webm_commands(
+    source: Path,
+    output: Path,
+    *,
+    frame_width: int,
+    frame_height: int,
+    duration: float,
+    has_audio: bool,
+    crop: CropSpec,
+    trim: TrimSpec | None = None,
+    options: ExportOptions | None = None,
+    include_progress: bool = False,
+    passlog_prefix: str = "ffmpeg2pass",
+) -> list[list[str]]:
+    """Build the two ffmpeg argv lists for a two-pass VP9/Opus WebM export (pure).
+
+    Pass 1 analyses the clip into `passlog_prefix` with no audio and discards the output
+    (`-f null`); pass 2 encodes to `output` using that log. Both share the same input
+    seeking/trim/crop arguments so the stats match.
+    """
+    opts = options or ExportOptions(output_format="webm")
+    norm_crop = normalize_crop(crop, frame_width, frame_height, even_snap=True)
+    norm_trim = normalize_trim(trim, duration)
+    clip_duration = norm_trim.end - norm_trim.start if norm_trim is not None else duration
+    keep_audio = has_audio and opts.audio_mode != "mute"
+    video_kbps = calculate_webm_video_bitrate(clip_duration, opts.webm_target_kb, keep_audio)
+
+    def common(overwrite_flag: str) -> list[str]:
+        cmd = ["ffmpeg", "-hide_banner", "-nostdin", overwrite_flag]
+        if include_progress:
+            cmd.extend(["-progress", "pipe:1", "-nostats"])
+        if norm_trim is not None and norm_trim.start > 0.0:
+            cmd.extend(["-ss", f"{norm_trim.start:.3f}"])
+        cmd.extend(["-i", str(source)])
+        if norm_trim is not None:
+            cmd.extend(["-t", f"{max(0.05, clip_duration):.3f}"])
+        cmd.extend(
+            [
+                "-vf",
+                f"crop={norm_crop.w}:{norm_crop.h}:{norm_crop.x}:{norm_crop.y}",
+                "-c:v",
+                "libvpx-vp9",
+                "-b:v",
+                f"{video_kbps}k",
+                "-row-mt",
+                "1",
+                "-pix_fmt",
+                "yuv420p",
+            ]
+        )
+        return cmd
+
+    # Pass 1 always overwrites: its destination is the null muxer, not a real file.
+    pass1 = [*common("-y"), "-pass:v", "1", "-passlogfile", passlog_prefix, "-an", "-f", "null", os.devnull]
+    pass2 = [*common("-y" if opts.overwrite else "-n"), "-pass:v", "2", "-passlogfile", passlog_prefix]
+    # WebM cannot carry AAC, so "copy" and "aac" both mean Opus here.
+    pass2.extend(["-c:a", "libopus", "-b:a", f"{WEBM_AUDIO_KBPS}k"] if keep_audio else ["-an"])
+    pass2.append(str(output))
+    return [pass1, pass2]
+
+
+def build_export_commands(
+    source: Path,
+    output: Path,
+    *,
+    frame_width: int,
+    frame_height: int,
+    duration: float,
+    has_audio: bool,
+    crop: CropSpec,
+    trim: TrimSpec | None = None,
+    options: ExportOptions | None = None,
+    include_progress: bool = False,
+    passlog_prefix: str = "ffmpeg2pass",
+) -> list[list[str]]:
+    """Return every ffmpeg invocation needed for the export, in run order (1 or 2 argv lists)."""
+    kwargs = dict(
+        frame_width=frame_width,
+        frame_height=frame_height,
+        duration=duration,
+        has_audio=has_audio,
+        crop=crop,
+        trim=trim,
+        options=options,
+        include_progress=include_progress,
+    )
+    if options is not None and options.output_format == "webm":
+        return build_webm_commands(source, output, passlog_prefix=passlog_prefix, **kwargs)  # type: ignore[arg-type]
+    return [build_export_command(source, output, **kwargs)]  # type: ignore[arg-type]
+
+
+def format_commands(argvs: list[list[str]]) -> str:
+    """Format one or more argv lists as newline-separated shell commands."""
+    return "\n".join(shlex.join(argv) for argv in argvs)
 
 
 def format_command(argv: list[str]) -> str:

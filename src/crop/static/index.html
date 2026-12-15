@@ -291,7 +291,14 @@
                 <md-select-option value="gif">
                   <div slot="headline">Animated GIF</div>
                 </md-select-option>
+                <md-select-option value="webm">
+                  <div slot="headline">WebM (VP9, two-pass)</div>
+                </md-select-option>
               </md-outlined-select>
+
+              <div id="webm-options" class="form-stack" hidden>
+                <md-outlined-text-field id="input-webm-size" label="Target size (MB)" title="Two-pass VP9 picks the bitrate to land near this size. Audio is re-encoded as Opus 64k." type="number" step="any" value="4"></md-outlined-text-field>
+              </div>
 
               <div id="gif-options" class="form-stack" hidden>
                 <div class="coord-grid">

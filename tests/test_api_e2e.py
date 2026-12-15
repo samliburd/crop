@@ -145,3 +145,49 @@ def test_api_upload_and_conflict_guard(sample_video: Path, tmp_path: Path) -> No
             },
         )
         assert conflict_resp.status_code == 409
+
+
+def test_api_webm_two_pass_export(sample_video: Path, tmp_path: Path) -> None:
+    """A WebM export runs both passes, reports pass info, cleans passlogs, and yields VP9."""
+    if "libvpx-vp9" not in subprocess.run(
+        ["ffmpeg", "-hide_banner", "-encoders"], capture_output=True, text=True
+    ).stdout:
+        pytest.skip("ffmpeg built without libvpx-vp9")
+
+    app = create_app(initial_video=sample_video)
+    output_file = tmp_path / "clip.webm"
+
+    with TestClient(app) as client:
+        video_id = client.get("/api/videos/current").json()["video"]["video_id"]
+        payload = {
+            "video_id": video_id,
+            "crop": {"x": 0, "y": 0, "w": 320, "h": 180},
+            "output_format": "webm",
+            "webm_target_kb": 200,
+            "output_path": str(tmp_path / "clip.mp4"),  # suffix forced to .webm
+        }
+        preview = client.post("/api/export/command", json=payload).json()
+        assert preview["command"].count("ffmpeg ") == 2
+        assert preview["output_path"].endswith("clip.webm")
+
+        job_id = client.post("/api/export", json=payload).json()["job_id"]
+        events = []
+        with client.stream("GET", f"/api/export/{job_id}/progress") as sse:
+            for line in sse.iter_lines():
+                if line.startswith("data: "):
+                    events.append(json.loads(line.removeprefix("data: ")))
+
+        assert events[-1]["status"] == "completed", events[-1]["error"]
+        assert events[-1]["pass_count"] == 2
+        assert {e["pass_index"] for e in events} == {0, 1}
+        progress = [e["progress"] for e in events]
+        assert progress == sorted(progress)
+        assert output_file.is_file()
+        assert output_file.stat().st_size < 400_000
+        assert not list(app.state.runner.cache_dir.glob("*_2pass*")) if hasattr(app.state, "runner") else True
+
+        codecs = subprocess.run(
+            ["ffprobe", "-v", "error", "-show_entries", "stream=codec_name", "-of", "csv=p=0", str(output_file)],
+            capture_output=True, text=True, check=True,
+        ).stdout.split()
+        assert set(codecs) == {"vp9", "opus"}

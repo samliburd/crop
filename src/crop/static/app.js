@@ -1,6 +1,8 @@
 import { CropOverlay, parseAspectRatio } from '/static/crop_overlay.js';
 import { TrimBar, formatTime } from '/static/trim_bar.js';
 
+const FORMAT_EXT = { gif: '.gif', webm: '.webm', video: '.mp4' };
+
 const el = {
   dropOverlay: document.getElementById('drop-overlay'),
   btnPickLocal: document.getElementById('btn-pick-local'),
@@ -48,6 +50,8 @@ const el = {
   selectFormat: document.getElementById('select-format'),
   gifOptions: document.getElementById('gif-options'),
   videoOptions: document.getElementById('video-options'),
+  webmOptions: document.getElementById('webm-options'),
+  inputWebmSize: document.getElementById('input-webm-size'),
   inputGifDim: document.getElementById('input-gif-dim'),
   inputGifFps: document.getElementById('input-gif-fps'),
   inputGifSpeed: document.getElementById('input-gif-speed'),
@@ -288,8 +292,9 @@ function loadVideoEntry(entry) {
 
   el.btnInfo.disabled = false;
   el.inputOutput.value = entry.default_output_path;
-  if (el.selectFormat.value === 'gif') {
-    el.inputOutput.value = entry.default_output_path.replace(/\.[^./\\]+$/, '') + '.gif';
+  const outExt = FORMAT_EXT[el.selectFormat.value];
+  if (outExt) {
+    el.inputOutput.value = entry.default_output_path.replace(/\.[^./\\]+$/, '') + outExt;
   }
   requestAnimationFrame(autoResizeOutputPath);
   // Uploads have no local path (the server hides the temp copy), so clear the field rather
@@ -346,6 +351,7 @@ function buildExportPayload() {
     gif_fps: Number(el.inputGifFps.value) || 15,
     gif_speed: Number(el.inputGifSpeed.value) || 1,
     gif_denoise: el.selectGifDenoise.value,
+    webm_target_kb: Math.max(1, Math.round((Number(el.inputWebmSize.value) || 4) * 1000)),
     output_path: el.inputOutput.value.trim(),
   };
 }
@@ -545,21 +551,21 @@ for (const control of [el.inputGifDim, el.inputGifFps, el.inputGifSpeed]) {
   control.addEventListener('input', scheduleCommandPreview);
 }
 
-// Switching format swaps the option group and the output extension (.mp4 <-> .gif).
+// Switching format swaps the option group and the output extension (.mp4 / .gif / .webm).
 el.selectFormat.addEventListener('change', () => {
-  const gif = el.selectFormat.value === 'gif';
-  el.gifOptions.hidden = !gif;
-  el.videoOptions.hidden = gif;
-  el.btnExportLabel.textContent = gif ? 'Export GIF' : 'Export Video';
+  const format = el.selectFormat.value;
+  el.gifOptions.hidden = format !== 'gif';
+  el.webmOptions.hidden = format !== 'webm';
+  el.videoOptions.hidden = format !== 'video';
+  el.btnExportLabel.textContent = { gif: 'Export GIF', webm: 'Export WebM' }[format] ?? 'Export Video';
   const current = el.inputOutput.value.trim();
   if (current) {
-    el.inputOutput.value = gif
-      ? current.replace(/\.[^./\\]+$/, '') + '.gif'
-      : current.replace(/\.gif$/i, '.mp4');
+    el.inputOutput.value = current.replace(/\.[^./\\]+$/, '') + (FORMAT_EXT[format] ?? '.mp4');
     autoResizeOutputPath();
   }
   scheduleCommandPreview();
 });
+el.inputWebmSize.addEventListener('input', scheduleCommandPreview);
 
 el.inputOutput.addEventListener('input', () => {
   autoResizeOutputPath();
@@ -725,6 +731,15 @@ el.btnCopyCmd.addEventListener('click', async () => {
 });
 
 // Export Job Execution & SSE Progress
+// Bring the bottom of the aside (progress, result, Reveal) into frame. Scrolling its last
+// child also scrolls the page when the layout stacks at the small breakpoint.
+function scrollInspectorToEnd() {
+  const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  document
+    .querySelector('.inspector')
+    ?.lastElementChild?.scrollIntoView({ behavior: reduceMotion ? 'auto' : 'smooth', block: 'end' });
+}
+
 el.btnExport.addEventListener('click', async () => {
   if (!state.video) return;
   el.exportResult.textContent = '';
@@ -737,6 +752,8 @@ el.btnExport.addEventListener('click', async () => {
   el.exportProgress.value = 0;
   el.exportPct.textContent = '0%';
   el.exportStatusText.textContent = 'Starting export…';
+
+  scrollInspectorToEnd();
 
   try {
     const resp = await fetch('/api/export', {
@@ -761,7 +778,8 @@ el.btnExport.addEventListener('click', async () => {
       el.exportProgress.value = pct / 100;
       el.exportPct.textContent = `${pct.toFixed(0)}%`;
       const speedNote = snap.speed ? ` (${snap.speed})` : '';
-      el.exportStatusText.textContent = snap.status === 'running' ? `Encoding…${speedNote}` : snap.status;
+      const passNote = snap.pass_count > 1 ? ` pass ${snap.pass_index + 1}/${snap.pass_count}` : '';
+      el.exportStatusText.textContent = snap.status === 'running' ? `Encoding${passNote}…${speedNote}` : snap.status;
 
       if (snap.status === 'completed') {
         es.close();
@@ -771,10 +789,14 @@ el.btnExport.addEventListener('click', async () => {
         el.exportProgress.indeterminate = false;
         el.exportProgress.value = 1;
         el.exportStatusText.textContent = 'Completed';
-        el.exportResult.textContent = `Saved: ${snap.output_path}`;
+        const pathSpan = document.createElement('span');
+        pathSpan.style.userSelect = 'all';
+        pathSpan.textContent = snap.output_path;
+        el.exportResult.replaceChildren('Saved: ', pathSpan);
         el.exportResult.className = 'export-result is-success';
         state.lastExportedPath = snap.output_path;
         el.btnReveal.hidden = false;
+        scrollInspectorToEnd();
         announce('Video export completed');
       } else if (snap.status === 'failed' || snap.status === 'cancelled') {
         es.close();

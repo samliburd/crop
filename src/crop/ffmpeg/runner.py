@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, AsyncIterator, Literal
 
-from crop.ffmpeg.command import format_command
+from crop.ffmpeg.command import format_commands
 
 JobStatus = Literal["queued", "running", "completed", "failed", "cancelled"]
 
@@ -30,6 +30,8 @@ class ExportJob:
     speed: str = ""
     out_time: float = 0.0
     error: str | None = None
+    pass_index: int = 0  # zero-based index of the ffmpeg pass currently running
+    pass_count: int = 1
     process: asyncio.subprocess.Process | None = field(default=None, repr=False)
     _subscribers: set[asyncio.Queue[dict[str, Any]]] = field(default_factory=set, repr=False)
 
@@ -47,6 +49,8 @@ class ExportJob:
             "out_time": round(self.out_time, 3),
             "target_duration": round(self.target_duration, 3),
             "error": self.error,
+            "pass_index": self.pass_index,
+            "pass_count": self.pass_count,
         }
 
     def subscribe(self) -> asyncio.Queue[dict[str, Any]]:
@@ -224,55 +228,79 @@ class FFmpegRunner:
         self,
         video_id: str,
         output_path: Path,
-        argv: list[str],
+        argvs: list[list[str]],
         target_duration: float,
+        *,
+        passlog_prefix: Path | None = None,
     ) -> ExportJob:
-        """Start an asynchronous ffmpeg export job and return its tracking record."""
+        """Start an asynchronous export (one or more sequential ffmpeg passes) and return its record.
+
+        `passlog_prefix`, when given, names two-pass stats files that are deleted afterwards.
+        """
         job_id = uuid.uuid4().hex[:10]
         output_path.parent.mkdir(parents=True, exist_ok=True)
         job = ExportJob(
             job_id=job_id,
             video_id=video_id,
             output_path=output_path,
-            command=format_command(argv),
+            command=format_commands(argvs),
             target_duration=max(0.05, float(target_duration)),
+            pass_count=len(argvs),
         )
         self.jobs[job_id] = job
-        asyncio.create_task(self._run_export_job(job, argv))
+        asyncio.create_task(self._run_export_job(job, argvs, passlog_prefix))
         return job
 
-    async def _run_export_job(self, job: ExportJob, argv: list[str]) -> None:
+    async def _run_pass(self, job: ExportJob, argv: list[str]) -> tuple[int, str]:
+        """Run a single ffmpeg pass, streaming progress; return (exit code, stderr text)."""
+        proc = await asyncio.create_subprocess_exec(
+            *argv,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        job.process = proc
+
+        assert proc.stdout is not None
+        assert proc.stderr is not None
+
+        stderr_task = asyncio.create_task(proc.stderr.read())
+
+        while True:
+            line_bytes = await proc.stdout.readline()
+            if not line_bytes:
+                break
+            line = line_bytes.decode(errors="replace").strip()
+            if "=" not in line:
+                continue
+            key, _, value = line.partition("=")
+            self._apply_progress_kv(job, key.strip(), value.strip())
+            if key.strip() == "progress":
+                job.notify()
+
+        return_code = await proc.wait()
+        stderr_bytes = await stderr_task
+        return return_code, stderr_bytes.decode(errors="replace").strip()
+
+    async def _run_export_job(
+        self,
+        job: ExportJob,
+        argvs: list[list[str]],
+        passlog_prefix: Path | None = None,
+    ) -> None:
         job.status = "running"
         job.notify()
 
         try:
-            proc = await asyncio.create_subprocess_exec(
-                *argv,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-            )
-            job.process = proc
-
-            assert proc.stdout is not None
-            assert proc.stderr is not None
-
-            stderr_task = asyncio.create_task(proc.stderr.read())
-
-            while True:
-                line_bytes = await proc.stdout.readline()
-                if not line_bytes:
+            return_code, stderr_text = 0, ""
+            for index, argv in enumerate(argvs):
+                if job.status == "cancelled":
                     break
-                line = line_bytes.decode(errors="replace").strip()
-                if "=" not in line:
-                    continue
-                key, _, value = line.partition("=")
-                self._apply_progress_kv(job, key.strip(), value.strip())
-                if key.strip() == "progress":
-                    job.notify()
-
-            return_code = await proc.wait()
-            stderr_bytes = await stderr_task
-            stderr_text = stderr_bytes.decode(errors="replace").strip()
+                job.pass_index = index
+                job.out_time = 0.0
+                job.notify()
+                return_code, stderr_text = await self._run_pass(job, argv)
+                if return_code != 0:
+                    break
 
             if job.status == "cancelled":
                 with contextlib.suppress(OSError):
@@ -287,29 +315,37 @@ class FFmpegRunner:
             else:
                 job.status = "failed"
                 last_lines = "\n".join(stderr_text.splitlines()[-4:]) if stderr_text else ""
-                job.error = last_lines or f"ffmpeg exited with code {return_code}"
+                pass_label = f"pass {job.pass_index + 1}/{job.pass_count}: " if job.pass_count > 1 else ""
+                job.error = last_lines or f"{pass_label}ffmpeg exited with code {return_code}"
         except Exception as exc:  # noqa: BLE001
             if job.status != "cancelled":
                 job.status = "failed"
                 job.error = str(exc)
         finally:
             job.process = None
+            if passlog_prefix is not None:
+                for stale in passlog_prefix.parent.glob(f"{passlog_prefix.name}*"):
+                    with contextlib.suppress(OSError):
+                        stale.unlink()
             job.notify()
 
     @staticmethod
-    def _apply_progress_kv(job: ExportJob, key: str, value: str) -> None:
+    def _set_pass_progress(job: ExportJob, seconds: float) -> None:
+        job.out_time = seconds
+        fraction = min(1.0, seconds / job.target_duration)
+        overall = (job.pass_index + fraction) / job.pass_count
+        job.progress = min(99.5, overall * 100.0)
+
+    @classmethod
+    def _apply_progress_kv(cls, job: ExportJob, key: str, value: str) -> None:
         if key == "out_time_us":
             try:
-                seconds = max(0.0, int(value) / 1_000_000.0)
-                job.out_time = seconds
-                job.progress = min(99.5, (seconds / job.target_duration) * 100.0)
+                cls._set_pass_progress(job, max(0.0, int(value) / 1_000_000.0))
             except ValueError:
                 pass
         elif key == "out_time_ms" and job.out_time == 0.0:
             try:
-                seconds = max(0.0, int(value) / 1_000_000.0)
-                job.out_time = seconds
-                job.progress = min(99.5, (seconds / job.target_duration) * 100.0)
+                cls._set_pass_progress(job, max(0.0, int(value) / 1_000_000.0))
             except ValueError:
                 pass
         elif key == "fps":
@@ -319,7 +355,7 @@ class FFmpegRunner:
                 pass
         elif key == "speed":
             job.speed = value
-        elif key == "progress" and value == "end":
+        elif key == "progress" and value == "end" and job.pass_index == job.pass_count - 1:
             job.progress = 100.0
 
     async def cancel_export(self, job_id: str) -> ExportJob | None:

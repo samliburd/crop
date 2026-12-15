@@ -24,8 +24,8 @@ from crop.ffmpeg.command import (
     CropSpec,
     ExportOptions,
     TrimSpec,
-    build_export_command,
-    format_command,
+    build_export_commands,
+    format_commands,
     normalize_crop,
 )
 from crop.ffmpeg.probe import ProbeError, async_probe_video
@@ -180,6 +180,7 @@ def _parse_export_payload(
         gif_fps=float(payload.get("gif_fps", 15)),
         gif_speed=float(payload.get("gif_speed", 1)),
         gif_denoise=str(payload.get("gif_denoise", "off")),
+        webm_target_kb=int(payload.get("webm_target_kb", 4000)),
     )
 
     raw_output = str(payload.get("output_path") or "").strip()
@@ -188,6 +189,8 @@ def _parse_export_payload(
         output_path = entry.default_output_path.parent / output_path
     if options.output_format == "gif" and output_path.suffix.lower() != ".gif":
         output_path = output_path.with_suffix(".gif")
+    if options.output_format == "webm" and output_path.suffix.lower() != ".webm":
+        output_path = output_path.with_suffix(".webm")
     output_path = output_path.resolve()
 
     if output_path == meta.path.resolve():
@@ -385,7 +388,7 @@ def create_app(initial_video: Path | None = None) -> Starlette:
                 meta.display_height,
                 even_snap=True,
             )
-            argv = build_export_command(
+            argvs = build_export_commands(
                 meta.path,
                 output_path,
                 frame_width=meta.display_width,
@@ -402,7 +405,7 @@ def create_app(initial_video: Path | None = None) -> Starlette:
 
         return JSONResponse(
             {
-                "command": format_command(argv),
+                "command": format_commands(argvs),
                 "output_path": str(output_path),
                 "normalized_crop": {
                     "x": norm_crop.x,
@@ -435,7 +438,8 @@ def create_app(initial_video: Path | None = None) -> Starlette:
                 )
 
             meta = entry.metadata
-            argv = build_export_command(
+            passlog_prefix = runner.cache_dir / f"{uuid.uuid4().hex[:10]}_2pass"
+            argvs = build_export_commands(
                 meta.path,
                 output_path,
                 frame_width=meta.display_width,
@@ -446,6 +450,7 @@ def create_app(initial_video: Path | None = None) -> Starlette:
                 trim=trim,
                 options=options,
                 include_progress=True,
+                passlog_prefix=str(passlog_prefix),
             )
         except ValueError as exc:
             return JSONResponse({"error": str(exc)}, status_code=400)
@@ -458,7 +463,13 @@ def create_app(initial_video: Path | None = None) -> Starlette:
         if options.output_format == "gif":
             # ffmpeg reports progress in output time, which speed rescales.
             target_duration = max(0.05, target_duration / options.gif_speed)
-        job = runner.start_export(entry.video_id, output_path, argv, target_duration)
+        job = runner.start_export(
+            entry.video_id,
+            output_path,
+            argvs,
+            target_duration,
+            passlog_prefix=passlog_prefix if len(argvs) > 1 else None,
+        )
         return JSONResponse(job.snapshot(), status_code=202)
 
     async def export_progress(request: Request) -> Response:

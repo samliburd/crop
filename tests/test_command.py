@@ -167,3 +167,58 @@ def test_gif_denoise_filter_placed_after_crop() -> None:
 
     with pytest.raises(ValueError):
         ExportOptions(gif_denoise="max")
+
+
+def test_webm_two_pass_commands() -> None:
+    from crop.ffmpeg.command import build_export_commands, build_webm_commands
+
+    kwargs = dict(
+        frame_width=1280,
+        frame_height=720,
+        duration=10.0,
+        has_audio=True,
+        crop=CropSpec(0, 0, 640, 360),
+        trim=TrimSpec(2.0, 6.0),
+        options=ExportOptions(output_format="webm", webm_target_kb=1000),
+    )
+    pass1, pass2 = build_webm_commands(Path("in.mp4"), Path("out.webm"), passlog_prefix="/tmp/pl", **kwargs)
+    # 1000 KB over a 4 s clip = 2000 kbps total, minus 64 kbps Opus.
+    for argv in (pass1, pass2):
+        assert argv[argv.index("-b:v") + 1] == "1936k"
+        assert argv[argv.index("-c:v") + 1] == "libvpx-vp9"
+        assert argv.index("-ss") < argv.index("-i") < argv.index("-t")
+        assert argv[argv.index("-passlogfile") + 1] == "/tmp/pl"
+        assert "crop=640:360:0:0" in argv
+    assert pass1[pass1.index("-pass:v") + 1] == "1"
+    assert pass1[-4:] == ["-an", "-f", "null", "/dev/null"]
+    assert "-nostdin" in pass1 and "-nostdin" in pass2
+    assert "-y" in pass1 and "-n" in pass2
+    assert pass2[pass2.index("-pass:v") + 1] == "2"
+    assert pass2[-5:-1] == ["-c:a", "libopus", "-b:a", "64k"] and pass2[-1] == "out.webm"
+    assert "-movflags" not in pass2
+
+    assert build_export_commands(Path("in.mp4"), Path("out.webm"), **kwargs)[1][-1] == "out.webm"
+    mp4 = build_export_commands(Path("in.mp4"), Path("out.mp4"), **{**kwargs, "options": ExportOptions()})
+    assert len(mp4) == 1
+    with pytest.raises(ValueError, match="two-pass"):
+        build_export_command(Path("in.mp4"), Path("out.webm"), **kwargs)
+
+
+def test_webm_mute_and_too_small_target() -> None:
+    from crop.ffmpeg.command import build_webm_commands
+
+    base = dict(
+        frame_width=640, frame_height=360, duration=10.0, crop=CropSpec(0, 0, 640, 360),
+    )
+    _, pass2 = build_webm_commands(
+        Path("in.mp4"), Path("o.webm"), has_audio=True,
+        options=ExportOptions(output_format="webm", audio_mode="mute"), **base,
+    )
+    assert "-an" in pass2 and "libopus" not in pass2
+    with pytest.raises(ValueError, match="too small"):
+        build_webm_commands(
+            Path("in.mp4"), Path("o.webm"), has_audio=True,
+            options=ExportOptions(output_format="webm", webm_target_kb=10), **base,
+        )
+    with pytest.raises(ValueError):
+        ExportOptions(output_format="webm", webm_target_kb=0)
