@@ -989,6 +989,31 @@ details:not([open]) > .section-header .chevron-open {
   opacity: 0.8;
 }
 
+.timeline-thumbs.is-loading::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  /* One placeholder per tile: a 2px gutter at the end of each --tile-w cell. */
+  background: repeating-linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--md-sys-color-on-surface) 12%, transparent) 0 calc(var(--tile-w, 64px) - 2px),
+    transparent calc(var(--tile-w, 64px) - 2px) var(--tile-w, 64px)
+  );
+  animation: thumb-pulse 1.4s ease-in-out infinite;
+}
+
+@keyframes thumb-pulse {
+  0%, 100% { opacity: 0.35; }
+  50% { opacity: 1; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .timeline-thumbs.is-loading::after {
+    animation: none;
+    opacity: 0.6;
+  }
+}
+
 .timeline-wave {
   bottom: 0;
   height: 24px;

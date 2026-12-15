@@ -767,17 +767,26 @@ function requestThumbnails() {
   const key = `${video.video_id}:${tiles}`;
   if (state.thumbKey === key) return;
   state.thumbKey = key;
+  // Placeholder tiles with the same width as the real ones pulse until the strip arrives.
+  el.timelineThumbs.style.setProperty('--tile-w', `${trackWidth / tiles}px`);
+  el.timelineThumbs.classList.add('is-loading');
   const url = `/api/videos/${video.video_id}/timeline/thumbnails?tiles=${tiles}`;
   const img = new Image();
+  const settle = () => {
+    if (state.thumbKey === key) el.timelineThumbs.classList.remove('is-loading');
+  };
   img.onload = () => {
     if (state.thumbKey === key) el.timelineThumbs.style.backgroundImage = `url("${url}")`;
+    settle();
   };
+  img.onerror = settle;
   img.src = url;
 }
 
 function loadTimelineVisuals(entry) {
   state.thumbKey = null;
   el.timelineThumbs.style.backgroundImage = '';
+  el.timelineThumbs.classList.remove('is-loading');
   el.timelineWave.style.removeProperty('--wave-url');
   el.timelineWave.hidden = !entry.metadata.has_audio;
   requestThumbnails();
