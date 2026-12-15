@@ -3,24 +3,22 @@ name = "crop"
 version = "0.1.0"
 description = "Interactive local video cropper powered by ffmpeg"
 readme = "README.md"
-authors = [
-    { name = "samliburd", email = "liburdsam@gmail.com" }
-]
 requires-python = ">=3.14"
+authors = [{ name = "samliburd", email = "liburdsam@gmail.com" }]
 dependencies = [
-    "python-multipart>=0.0.20",
-    "starlette>=0.46.0",
-    "uvicorn>=0.34.0",
-]
-
-[dependency-groups]
-dev = [
-    "httpx>=0.28.0",
-    "pytest>=8.3.0",
+  "python-multipart>=0.0.20",
+  "starlette>=0.46.0",
+  "uvicorn>=0.34.0",
 ]
 
 [project.scripts]
 crop = "crop:main"
+
+[dependency-groups]
+dev = [
+  "httpx>=0.28.0",
+  "pytest>=8.3.0",
+]
 
 [build-system]
 requires = ["uv_build>=0.12.20,<0.13.0"]

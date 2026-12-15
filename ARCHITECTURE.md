@@ -203,7 +203,7 @@ flowchart LR
     TrimClamp --> SeekVideo["Seek video / fallback frame to cut frame"]
     SyncInputs --> Debounce["90ms debounce -> POST /api/export/command"]
     SeekVideo --> Debounce
-    Debounce --> Builder["command.py: build_export_command(include_progress=false)"]
+    Debounce --> Builder["command.py: build_export_commands(include_progress=false)"]
     Builder --> RenderCmd["Update #ffmpeg-cmd & Copy button target"]
 ```
 
@@ -224,9 +224,9 @@ sequenceDiagram
 
     UI->>Server: POST /api/export (crop, trim, encoder, output_path, overwrite)
     Server->>Server: Validate source != output and check existing file conflict (409)
-    Server->>Cmd: build_export_command(include_progress=true)
-    Cmd-->>Server: argv with -progress pipe:1 -nostats
-    Server->>Run: start_export(video_id, output_path, argv, target_duration)
+    Server->>Cmd: build_export_commands(include_progress=true)
+    Cmd-->>Server: argv list(s) with -progress pipe:1 -nostats
+    Server->>Run: start_export(video_id, output_path, argvs, target_duration)
     Server-->>UI: 202 ExportJob snapshot (job_id)
 
     UI->>Server: GET /api/export/{job_id}/progress (EventSource)
@@ -363,11 +363,11 @@ sequenceDiagram
     Probe->>Probe: parse_probe_json() — resolve rotation and browser_playable
     Probe-->>Caller: VideoMetadata
 
-    Caller->>Cmd: build_export_command(source, output, crop, trim, options)
+    Caller->>Cmd: build_export_commands(source, output, crop, trim, options)
     Cmd->>Cmd: normalize_crop() + normalize_trim() + codec flags
-    Cmd-->>Caller: argv list + format_command(argv)
+    Cmd-->>Caller: 1 argv list (2 for WebM) + format_commands(argvs)
 
-    Caller->>Run: start_export(video_id, output_path, argv, target_duration)
+    Caller->>Run: start_export(video_id, output_path, argvs, target_duration)
     Run->>FF: create_subprocess_exec(*argv with -progress pipe:1)
     loop While stdout emits key=value lines
         FF-->>Run: out_time_us, fps, speed, progress
@@ -378,8 +378,8 @@ sequenceDiagram
 ```
 
 1. **Metadata Normalization (`probe.py`)**: `probe_video()` / `async_probe_video()` invoke `ffprobe` with `-print_format json -show_format -show_streams` and pass the parsed JSON to `parse_probe_json()`. Display-matrix rotation (`90` / `270` degrees) swaps `raw_width` and `raw_height` into `display_width` and `display_height`, while `browser_playable` flags non-HTML5 containers/codecs for proxy fallback.
-2. **Pure Command Construction (`command.py`)**: `build_export_command()` validates `ExportOptions`, clamps `CropSpec` via `normalize_crop()` (enforcing even dimensions for 4:2:0 codecs), normalizes `TrimSpec` via `normalize_trim()`, and assembles the ordered `ffmpeg` `argv` list.
-3. **Async Execution & Progress Streaming (`runner.py`)**: `FFmpegRunner.start_export()` registers an `ExportJob` and launches `_run_export_job()` as an `asyncio` task. It parses `key=value` lines from `-progress pipe:1` until `progress=end`, pushes updates to non-blocking `asyncio.Queue` subscribers, and exposes `cancel_export()` (`terminate()` with `3.0 s` timeout before `kill()`).
+2. **Pure Command Construction (`command.py`)**: `build_export_command()` (video/GIF; raises for WebM) validates `ExportOptions`, clamps `CropSpec` via `normalize_crop()` (enforcing even dimensions for 4:2:0 codecs), normalizes `TrimSpec` via `normalize_trim()`, and assembles the ordered `ffmpeg` `argv` list. `build_export_commands()` is the entry point the server uses: it returns one argv for video/GIF and two (`build_webm_commands()`: analysis pass, then encode pass) for WebM.
+3. **Async Execution & Progress Streaming (`runner.py`)**: `FFmpegRunner.start_export()` registers an `ExportJob` and launches `_run_export_job()` as an `asyncio` task that runs each argv sequentially via `_run_pass()` (two-pass WebM stops at the first failing pass). Progress is scaled across passes (`(pass_index + fraction) / pass_count`) and snapshots carry `pass_index`/`pass_count`. It parses `key=value` lines from `-progress pipe:1` until `progress=end`, pushes updates to non-blocking `asyncio.Queue` subscribers, and exposes `cancel_export()` (`terminate()` with `3.0 s` timeout before `kill()`).
 
 #### Data Models, Constants, & State
 
@@ -397,7 +397,7 @@ sequenceDiagram
 | `VALID_PRESETS` | `command.py` | `frozenset` of 9 x264 speed presets | Whitelisted `-preset` values (`ultrafast` through `veryslow`). |
 | `CropSpec` | `command.py` | Frozen dataclass `(x: int, y: int, w: int, h: int)` | Display-oriented crop rectangle in pixels. |
 | `TrimSpec` | `command.py` | Frozen dataclass `(start: float, end: float)` | Trim interval in seconds. |
-| `ExportOptions` | `command.py` | Frozen dataclass (`encoder="libx264"`, `crf=18`, `preset="medium"`, `audio_mode="copy"`, `even_snap=True`, `overwrite=False`, `output_format="video"`, `gif_max_dimension=480`, `gif_fps=15`, `gif_speed=1`, `gif_denoise="off"`) | Validated encoding options (`__post_init__` checks encoder, audio mode, preset, `0 <= crf <= 51`, format, and GIF ranges). |
+| `ExportOptions` | `command.py` | Frozen dataclass (`encoder="libx264"`, `crf=18`, `preset="medium"`, `audio_mode="copy"`, `even_snap=True`, `overwrite=False`, `output_format="video"`, `gif_max_dimension=480`, `gif_fps=15`, `gif_speed=1`, `gif_denoise="off"`, `webm_target_kb=4000`) | Validated encoding options (`__post_init__` checks encoder, audio mode, preset, `0 <= crf <= 51`, format, GIF ranges, and `1 <= webm_target_kb`). |
 | `JobStatus` | `runner.py` | `Literal["queued", "running", "completed", "failed", "cancelled"]` | Export lifecycle state machine states. |
 | `ExportJob` | `runner.py` | Dataclass (`slots=True`) | Tracks `job_id`, `video_id`, `output_path`, `command`, `target_duration`, progress telemetry (`progress`, `fps`, `speed`, `out_time`), `process`, and `_subscribers` SSE queues. |
 
@@ -417,15 +417,19 @@ sequenceDiagram
 | `_videotoolbox_quality` | `command.py` | `(crf: int) -> int` | Maps CRF `0..51` to VideoToolbox `-q:v` `25..95` (`round(100 - crf * 1.9)`). |
 | `build_export_command` | `command.py` | `(source: Path, output: Path, *, frame_width: int, frame_height: int, duration: float, has_audio: bool, crop: CropSpec, trim: TrimSpec \| None = None, options: ExportOptions \| None = None, include_progress: bool = False) -> list[str]` | Builds complete `ffmpeg` argument list with `-y`/`-n`, optional `-progress pipe:1 -nostats`, `-ss` before `-i`, `-t`, `-vf crop=...`, encoder flags, audio handling, and `+faststart`. |
 | `format_command` | `command.py` | `(argv: list[str]) -> str` | POSIX shell-quotes `argv` using `shlex.join()`. |
+| `build_export_commands` | `command.py` | `(source, output, *, frame_width, frame_height, duration, has_audio, crop, trim=None, options=None, include_progress=False, passlog_prefix="ffmpeg2pass") -> list[list[str]]` | Dispatches on `options.output_format`: returns `[build_export_command(...)]` for video/GIF or `build_webm_commands(...)` for WebM. |
+| `build_webm_commands` | `command.py` | same keyword arguments as above | Returns `[pass1, pass2]` for two-pass VP9/Opus WebM (see `output_format = "webm"` below). Raises `ValueError` if the target size is too small for the clip. |
+| `calculate_webm_video_bitrate` | `command.py` | `(clip_duration: float, target_kb: int, keep_audio: bool) -> int` | Video kbps for the target size, reserving `WEBM_AUDIO_KBPS` (64) when audio is kept. |
+| `format_commands` | `command.py` | `(argvs: list[list[str]]) -> str` | Newline-joins `shlex.join()` of each argv for the preview and `ExportJob.command`. |
 | `detect_available_encoders` | `runner.py` | `() -> list[str]` | Runs `ffmpeg -encoders` and returns detected subset of `["libx264", "h264_videotoolbox", "hevc_videotoolbox"]`. |
 | `FFmpegRunner.extract_frame` | `runner.py` | `async (source: Path, timestamp: float, max_width: int = 1280) -> bytes` | Extracts a single MJPEG frame (`-q:v 3`) via `pipe:1`; retries at `0.0 s` if seeking past EOF yields empty output. |
 | `FFmpegRunner.start_proxy` / `get_proxy_status` / `_build_proxy` | `runner.py` | `start_proxy(video_id: str, source: Path) -> dict[str, Any]` | Deduplicates background H.264/AAC MP4 proxy generation (capped at `1280px` width, preferring `h264_videotoolbox` if available) into `cache_dir` via atomic `.tmp.mp4` rename. |
-| `FFmpegRunner.start_export` / `_run_export_job` | `runner.py` | `start_export(video_id: str, output_path: Path, argv: list[str], target_duration: float) -> ExportJob` | Launches async export subprocess, parses `out_time_us`/`out_time_ms`/`fps`/`speed`/`progress`, drains `stderr`, and updates job state. |
+| `FFmpegRunner.start_export` / `_run_export_job` | `runner.py` | `start_export(video_id: str, output_path: Path, argvs: list[list[str]], target_duration: float, *, passlog_prefix: Path \| None = None) -> ExportJob` | Launches async export subprocess, parses `out_time_us`/`out_time_ms`/`fps`/`speed`/`progress`, drains `stderr`, and updates job state. |
 | `FFmpegRunner.cancel_export` / `iter_progress` / `shutdown` | `runner.py` | `async` lifecycle methods | Terminates running `ffmpeg` exports (removing partial output files), streams SSE snapshots, and cleans up all active tasks on server shutdown. |
 
 #### CLI Flag & Option Mapping Matrix
 
-| `ExportOptions` / `CropSpec` / `TrimSpec` Field | Valid Values / Default | Mapped `ffmpeg` CLI Arguments |
+| `ExportOptions` | `command.py` | Frozen dataclass (`encoder="libx264"`, `crf=18`, `preset="medium"`, `audio_mode="copy"`, `even_snap=True`, `overwrite=False`, `output_format="video"`, `gif_max_dimension=480`, `gif_fps=15`, `gif_speed=1`, `gif_denoise="off"`, `webm_target_kb=4000`) | Validated encoding options (`__post_init__` checks encoder, audio mode, preset, `0 <= crf <= 51`, format, GIF ranges, and `1 <= webm_target_kb`). |
 | :--- | :--- | :--- |
 | `options.overwrite` | `bool` (default `False`) | `-y` when `True`, `-n` when `False`. |
 | `include_progress` | `bool` (default `False`) | `-progress pipe:1 -nostats` when `True` (set on `/api/export`, omitted on `/api/export/command`). |
@@ -435,6 +439,7 @@ sequenceDiagram
 | `options.encoder == "h264_videotoolbox"` | `crf` mapped to `-q:v` | `-c:v h264_videotoolbox -q:v <25..95> -allow_sw 1 -pix_fmt yuv420p`. |
 | `options.encoder == "hevc_videotoolbox"` | `crf` mapped to `-q:v` | `-c:v hevc_videotoolbox -q:v <25..95> -allow_sw 1 -tag:v hvc1 -pix_fmt yuv420p`. |
 | `options.output_format` | `"video"` (default), `"gif"` | `"gif"` emits `-filter_complex` from `build_gif_filter_complex()` (`crop`, optional `hqdn3d` (`gif_denoise` light/strong, before `fps`), `setpts=PTS/speed`, `fps`, `scale` longer side to `gif_max_dimension` (0 = keep), `palettegen` (`reserve_transparent=0`) / `paletteuse`), `-map [out] -loop 0`; no encoder, audio or `-movflags` flags. `-t` is placed BEFORE `-i` so it bounds the input span (it would otherwise cover `speed` x the trim). The server forces a `.gif` suffix and divides the progress target duration by `gif_speed`. |
+| `options.output_format = "webm"` | two-pass VP9 + Opus | `build_webm_commands()` returns `[pass1, pass2]`; `build_export_commands()` dispatches and returns 1 argv (video/gif) or 2 (webm), and is what the server calls. Video bitrate = `webm_target_kb*8 / clip_duration` minus 64 kbps when audio is kept (`ValueError` if non-positive). Both passes share `-nostdin`, `-ss`/`-i`/`-t`, `crop`, `-c:v libvpx-vp9 -b:v <N>k -row-mt 1 -pix_fmt yuv420p`; pass 1 adds `-pass:v 1 -passlogfile <prefix> -an -f null /dev/null` (always `-y`), pass 2 adds `-pass:v 2` plus `-c:a libopus -b:a 64k` (or `-an` when muted/no audio; `copy` and `aac` both mean Opus). `-pass:v` (not `-pass`) is required or pass 2 looks for an audio stats log. The server forces `.webm`, puts the passlog in `cache_dir` (`<id>_2pass`) and the runner deletes it afterwards. Jobs expose `pass_index`/`pass_count`; progress is scaled across passes and the preview shows both commands newline-separated. |
 | `options.audio_mode` | `"copy"` (default), `"aac"`, `"mute"` | `-an` if `not has_audio` or `"mute"`; `-c:a copy` for `"copy"`; `-c:a aac -b:a 192k` for `"aac"`. |
 | `output.suffix` | `.mp4`, `.mov`, `.m4v` | Appends `-movflags +faststart` for progressive web playback. |
 
@@ -561,7 +566,7 @@ sequenceDiagram
 
 1. **Lifespan Management**: `create_app(initial_video)` attaches an `@asynccontextmanager` `lifespan` that asynchronously probes and registers `initial_video` on startup and executes `await runner.shutdown()` followed by `registry.cleanup()` on shutdown.
 2. **Range-Aware Media Delivery**: `stream_video()` and `proxy_endpoint()` delegate to `_range_file_response()`, which parses `Range: bytes=...` headers via `_parse_range_header()` and streams 64 KiB slices via `_iter_file_range()`. Invalid or out-of-bounds ranges return HTTP `416 Range Not Satisfiable`.
-3. **Export Validation & Execution**: `preview_command()` and `start_export()` share `_parse_export_payload()`. `start_export()` rejects overwriting the source file (`400`) and rejects clobbering an existing destination unless `overwrite=True` (`409`), then spawns `runner.start_export()` and returns `202 Accepted`.
+3. **Export Validation & Execution**: `preview_command()` and `start_export()` share `_parse_export_payload()`. `start_export()` rejects overwriting the source file (`400`) and rejects clobbering an existing destination unless `overwrite=True` (`409`), then builds the argv list(s) with `build_export_commands()` and spawns `runner.start_export()`, returning `202 Accepted`. For `output_format="webm"` (payload `webm_target_kb`) the server forces a `.webm` suffix, creates a per-job passlog prefix `<cache_dir>/<id>_2pass` (deleted by the runner when the job ends), and the job snapshot reports `pass_index`/`pass_count`.
 4. **SSE Progress & Cancellation**: `export_progress()` wraps `runner.iter_progress(job_id)` into `text/event-stream` frames (`data: <json>\n\n`), while `cancel_export()` delegates to `runner.cancel_export(job_id)`.
 
 #### Data Models, Constants, & State
@@ -599,7 +604,7 @@ sequenceDiagram
 | `GET /api/videos/{video_id}/frame` | Query `t` (float), `w` (160..1920) | `200` `image/jpeg` (`Cache-Control: no-store`), `404`, or `500`. |
 | `POST /api/videos/{video_id}/proxy` | None | Triggers background proxy transcode and returns proxy status JSON. |
 | `GET /api/videos/{video_id}/proxy` | Query `status=1` (optional) | Returns JSON proxy status if `status=1`, otherwise Range-streams proxy MP4 (`404` if not yet ready). |
-| `POST /api/export/command` | Export JSON payload | `200` `{ command, output_path, normalized_crop }` or `400`. |
+| `POST /api/export/command` | Export JSON payload | `200` `{ command, output_path, normalized_crop }` (`command` is newline-separated for two-pass WebM) or `400`. |
 | `POST /api/export` | Export JSON payload | `202` `ExportJob` snapshot, `400` on validation error, `404` on unknown video, or `409` on existing file without `overwrite=true`. |
 | `GET /api/export/{job_id}/progress` | Path `job_id` | `200` `text/event-stream` SSE snapshots until terminal job state, or `404`. |
 | `POST /api/export/{job_id}/cancel` | Path `job_id` | Terminates active `ffmpeg` job and returns updated `ExportJob` snapshot (`404` if unknown). |
@@ -643,7 +648,7 @@ flowchart TD
 1. **Bootstrap**: `app.js` waits for `customElements.whenDefined('md-outlined-text-field')` and `md-outlined-select` before calling `init()`, populating available encoders from `/api/health` and auto-loading `/api/videos/current`.
 2. **Zero-Drift Stage Sizing**: `fitStageFrame()` (driven by `ResizeObserver` on `#stage-viewport`) computes exact CSS pixel dimensions matching `display_width / display_height` so the SVG overlay (`viewBox="0 0 W H"`) maps 1:1 to source video pixels with zero letterboxing mismatch.
 3. **Interactive Cropping & Trimming**: `CropOverlay` handles pointer-captured draw, move, and 8-handle resize operations (including `Shift` for `1:1`/axis-lock and `Option`/`Alt` for center-anchored drawing/resizing), while `TrimBar` handles playhead scrubbing and In/Out bracket dragging on one shared track.
-4. **Command Preview & Export**: Any geometry, trim, or encoding change debounces (`90 ms`) a `POST /api/export/command` call to refresh `#ffmpeg-cmd`. Clicking `Export Video` triggers `POST /api/export` and attaches an `EventSource` to `/api/export/{job_id}/progress`.
+4. **Command Preview & Export**: Any geometry, trim, or encoding change debounces (`90 ms`) a `POST /api/export/command` call to refresh `#ffmpeg-cmd`. The `Format` select (`Video (MP4)`, `Animated GIF`, `WebM (VP9, two-pass)`) swaps the option group, the export button label and the output extension via `FORMAT_EXT`; WebM sends `webm_target_kb` (the MB field x 1000). Clicking Export triggers `POST /api/export` and attaches an `EventSource` to `/api/export/{job_id}/progress`; the status text shows `pass n/m` for multi-pass jobs. `scrollInspectorToEnd()` smooth-scrolls the aside to the bottom (instantly under `prefers-reduced-motion`) when an export starts and again on completion, and the completion line renders `snap.output_path` in a `user-select: all` span. The `.transport-bar` is a size container: below `840px` the wrapped `.trim-buttons` row drops its `margin-left: auto` and left-aligns.
 
 #### Data Models, Constants, & State
 

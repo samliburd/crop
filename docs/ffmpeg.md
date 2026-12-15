@@ -20,11 +20,11 @@ sequenceDiagram
     Probe->>Probe: parse_probe_json() — resolve rotation and browser_playable
     Probe-->>Caller: VideoMetadata
 
-    Caller->>Cmd: build_export_command(source, output, crop, trim, options)
+    Caller->>Cmd: build_export_commands(source, output, crop, trim, options)
     Cmd->>Cmd: normalize_crop() + normalize_trim() + codec flags
-    Cmd-->>Caller: argv list + format_command(argv)
+    Cmd-->>Caller: 1 argv list (2 for WebM) + format_commands(argvs)
 
-    Caller->>Run: start_export(video_id, output_path, argv, target_duration)
+    Caller->>Run: start_export(video_id, output_path, argvs, target_duration)
     Run->>FF: create_subprocess_exec(*argv with -progress pipe:1)
     loop While stdout emits key=value lines
         FF-->>Run: out_time_us, fps, speed, progress
@@ -35,8 +35,8 @@ sequenceDiagram
 ```
 
 1. **Metadata Normalization (`probe.py`)**: `probe_video()` / `async_probe_video()` invoke `ffprobe` with `-print_format json -show_format -show_streams` and pass the parsed JSON to `parse_probe_json()`. Display-matrix rotation (`90` / `270` degrees) swaps `raw_width` and `raw_height` into `display_width` and `display_height`, while `browser_playable` flags non-HTML5 containers/codecs for proxy fallback.
-2. **Pure Command Construction (`command.py`)**: `build_export_command()` validates `ExportOptions`, clamps `CropSpec` via `normalize_crop()` (enforcing even dimensions for 4:2:0 codecs), normalizes `TrimSpec` via `normalize_trim()`, and assembles the ordered `ffmpeg` `argv` list.
-3. **Async Execution & Progress Streaming (`runner.py`)**: `FFmpegRunner.start_export()` registers an `ExportJob` and launches `_run_export_job()` as an `asyncio` task. It parses `key=value` lines from `-progress pipe:1` until `progress=end`, pushes updates to non-blocking `asyncio.Queue` subscribers, and exposes `cancel_export()` (`terminate()` with `3.0 s` timeout before `kill()`).
+2. **Pure Command Construction (`command.py`)**: `build_export_command()` (video/GIF; raises for WebM) validates `ExportOptions`, clamps `CropSpec` via `normalize_crop()` (enforcing even dimensions for 4:2:0 codecs), normalizes `TrimSpec` via `normalize_trim()`, and assembles the ordered `ffmpeg` `argv` list. `build_export_commands()` is the entry point the server uses: it returns one argv for video/GIF and two (`build_webm_commands()`: analysis pass, then encode pass) for WebM.
+3. **Async Execution & Progress Streaming (`runner.py`)**: `FFmpegRunner.start_export()` registers an `ExportJob` and launches `_run_export_job()` as an `asyncio` task that runs each argv sequentially via `_run_pass()` (two-pass WebM stops at the first failing pass). Progress is scaled across passes (`(pass_index + fraction) / pass_count`) and snapshots carry `pass_index`/`pass_count`. It parses `key=value` lines from `-progress pipe:1` until `progress=end`, pushes updates to non-blocking `asyncio.Queue` subscribers, and exposes `cancel_export()` (`terminate()` with `3.0 s` timeout before `kill()`).
 
 ## Data Models, Constants, & State
 
@@ -74,10 +74,14 @@ sequenceDiagram
 | `_videotoolbox_quality` | `command.py` | `(crf: int) -> int` | Maps CRF `0..51` to VideoToolbox `-q:v` `25..95` (`round(100 - crf * 1.9)`). |
 | `build_export_command` | `command.py` | `(source: Path, output: Path, *, frame_width: int, frame_height: int, duration: float, has_audio: bool, crop: CropSpec, trim: TrimSpec \| None = None, options: ExportOptions \| None = None, include_progress: bool = False) -> list[str]` | Builds complete `ffmpeg` argument list with `-y`/`-n`, optional `-progress pipe:1 -nostats`, `-ss` before `-i`, `-t`, `-vf crop=...`, encoder flags, audio handling, and `+faststart`. |
 | `format_command` | `command.py` | `(argv: list[str]) -> str` | POSIX shell-quotes `argv` using `shlex.join()`. |
+| `build_export_commands` | `command.py` | `(source, output, *, frame_width, frame_height, duration, has_audio, crop, trim=None, options=None, include_progress=False, passlog_prefix="ffmpeg2pass") -> list[list[str]]` | Dispatches on `options.output_format`: returns `[build_export_command(...)]` for video/GIF or `build_webm_commands(...)` for WebM. |
+| `build_webm_commands` | `command.py` | same keyword arguments as above | Returns `[pass1, pass2]` for two-pass VP9/Opus WebM (see `output_format = "webm"` below). Raises `ValueError` if the target size is too small for the clip. |
+| `calculate_webm_video_bitrate` | `command.py` | `(clip_duration: float, target_kb: int, keep_audio: bool) -> int` | Video kbps for the target size, reserving `WEBM_AUDIO_KBPS` (64) when audio is kept. |
+| `format_commands` | `command.py` | `(argvs: list[list[str]]) -> str` | Newline-joins `shlex.join()` of each argv for the preview and `ExportJob.command`. |
 | `detect_available_encoders` | `runner.py` | `() -> list[str]` | Runs `ffmpeg -encoders` and returns detected subset of `["libx264", "h264_videotoolbox", "hevc_videotoolbox"]`. |
 | `FFmpegRunner.extract_frame` | `runner.py` | `async (source: Path, timestamp: float, max_width: int = 1280) -> bytes` | Extracts a single MJPEG frame (`-q:v 3`) via `pipe:1`; retries at `0.0 s` if seeking past EOF yields empty output. |
 | `FFmpegRunner.start_proxy` / `get_proxy_status` / `_build_proxy` | `runner.py` | `start_proxy(video_id: str, source: Path) -> dict[str, Any]` | Deduplicates background H.264/AAC MP4 proxy generation (capped at `1280px` width, preferring `h264_videotoolbox` if available) into `cache_dir` via atomic `.tmp.mp4` rename. |
-| `FFmpegRunner.start_export` / `_run_export_job` | `runner.py` | `start_export(video_id: str, output_path: Path, argv: list[str], target_duration: float) -> ExportJob` | Launches async export subprocess, parses `out_time_us`/`out_time_ms`/`fps`/`speed`/`progress`, drains `stderr`, and updates job state. |
+| `FFmpegRunner.start_export` / `_run_export_job` | `runner.py` | `start_export(video_id: str, output_path: Path, argvs: list[list[str]], target_duration: float, *, passlog_prefix: Path \| None = None) -> ExportJob` | Launches async export subprocess, parses `out_time_us`/`out_time_ms`/`fps`/`speed`/`progress`, drains `stderr`, and updates job state. |
 | `FFmpegRunner.cancel_export` / `iter_progress` / `shutdown` | `runner.py` | `async` lifecycle methods | Terminates running `ffmpeg` exports (removing partial output files), streams SSE snapshots, and cleans up all active tasks on server shutdown. |
 
 ## CLI Flag & Option Mapping Matrix

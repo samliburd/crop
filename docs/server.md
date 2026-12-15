@@ -43,7 +43,7 @@ sequenceDiagram
 
 1. **Lifespan Management**: `create_app(initial_video)` attaches an `@asynccontextmanager` `lifespan` that asynchronously probes and registers `initial_video` on startup and executes `await runner.shutdown()` followed by `registry.cleanup()` on shutdown.
 2. **Range-Aware Media Delivery**: `stream_video()` and `proxy_endpoint()` delegate to `_range_file_response()`, which parses `Range: bytes=...` headers via `_parse_range_header()` and streams 64 KiB slices via `_iter_file_range()`. Invalid or out-of-bounds ranges return HTTP `416 Range Not Satisfiable`.
-3. **Export Validation & Execution**: `preview_command()` and `start_export()` share `_parse_export_payload()`. `start_export()` rejects overwriting the source file (`400`) and rejects clobbering an existing destination unless `overwrite=True` (`409`), then spawns `runner.start_export()` and returns `202 Accepted`.
+3. **Export Validation & Execution**: `preview_command()` and `start_export()` share `_parse_export_payload()`. `start_export()` rejects overwriting the source file (`400`) and rejects clobbering an existing destination unless `overwrite=True` (`409`), then builds the argv list(s) with `build_export_commands()` and spawns `runner.start_export()`, returning `202 Accepted`. For `output_format="webm"` (payload `webm_target_kb`) the server forces a `.webm` suffix, creates a per-job passlog prefix `<cache_dir>/<id>_2pass` (deleted by the runner when the job ends), and the job snapshot reports `pass_index`/`pass_count`.
 4. **SSE Progress & Cancellation**: `export_progress()` wraps `runner.iter_progress(job_id)` into `text/event-stream` frames (`data: <json>\n\n`), while `cancel_export()` delegates to `runner.cancel_export(job_id)`.
 
 ## Data Models, Constants, & State
@@ -81,7 +81,7 @@ sequenceDiagram
 | `GET /api/videos/{video_id}/frame` | Query `t` (float), `w` (160..1920) | `200` `image/jpeg` (`Cache-Control: no-store`), `404`, or `500`. |
 | `POST /api/videos/{video_id}/proxy` | None | Triggers background proxy transcode and returns proxy status JSON. |
 | `GET /api/videos/{video_id}/proxy` | Query `status=1` (optional) | Returns JSON proxy status if `status=1`, otherwise Range-streams proxy MP4 (`404` if not yet ready). |
-| `POST /api/export/command` | Export JSON payload | `200` `{ command, output_path, normalized_crop }` or `400`. |
+| `POST /api/export/command` | Export JSON payload | `200` `{ command, output_path, normalized_crop }` (`command` is newline-separated for two-pass WebM) or `400`. |
 | `POST /api/export` | Export JSON payload | `202` `ExportJob` snapshot, `400` on validation error, `404` on unknown video, or `409` on existing file without `overwrite=true`. |
 | `GET /api/export/{job_id}/progress` | Path `job_id` | `200` `text/event-stream` SSE snapshots until terminal job state, or `404`. |
 | `POST /api/export/{job_id}/cancel` | Path `job_id` | Terminates active `ffmpeg` job and returns updated `ExportJob` snapshot (`404` if unknown). |
