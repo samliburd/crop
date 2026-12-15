@@ -548,3 +548,29 @@ def test_estimate_sample_planning_and_extrapolation() -> None:
     # 3 windows of 2 s at 1 MB per 6 s -> 1000 KB per 6 s sampled; a 60 s output is 10x that.
     assert measured_size_kb([300_000, 300_000, 400_000], plan_estimate_samples([], 100.0), speed=1.0, out_duration=60.0) == 10_000
     assert measured_size_kb([500_000], [TrimSpec(0, 2)], speed=2.0, out_duration=10.0) == 5_000 * 1 * 1
+
+
+def test_extrapolate_size_corrects_keyframes_and_source_bitrate() -> None:
+    from crop.ffmpeg.command import SampleStats, extrapolate_size_kb
+
+    # Three 2 s samples: one 100 kB keyframe + 47 delta frames of 10 kB, 16 kB of audio each.
+    sample = SampleStats(seconds=2.0, key_bytes=100_000, nonkey_bytes=470_000, key_count=1, frames=48,
+                         other_bytes=16_000, source_bytes=2_000_000)
+    kw = dict(speed=1.0, out_duration=100.0, kept_seconds=100.0, source_duration=100.0)
+    # Naive extrapolation would be (586 kB / 2 s) * 100 s = 29 300 kB; the real clip has 10
+    # keyframes (2400 frames / 250), not 50.
+    est = extrapolate_size_kb([sample] * 3, source_bytes=100_000_000, **kw)  # type: ignore[arg-type]
+    assert 23_000 < est < 25_500
+    # A source quieter than its sampled windows scales the estimate down, a busier one up.
+    quiet = extrapolate_size_kb([sample] * 3, source_bytes=50_000_000, **kw)  # type: ignore[arg-type]
+    busy = extrapolate_size_kb([sample] * 3, source_bytes=200_000_000, **kw)  # type: ignore[arg-type]
+    assert quiet < est < busy
+    # Whole clip sampled: the sample sizes are the answer.
+    whole = extrapolate_size_kb([sample], speed=1.0, out_duration=2.0, kept_seconds=2.0,
+                                source_bytes=1, source_duration=2.0)
+    assert whole == 586
+    # Intra-only output (GIF-like) keeps the plain rate.
+    gif = SampleStats(seconds=2.0, key_bytes=500_000, nonkey_bytes=0, key_count=30, frames=30,
+                      other_bytes=0, source_bytes=2_000_000)
+    assert extrapolate_size_kb([gif], speed=1.0, out_duration=20.0, kept_seconds=20.0 * 10,
+                               source_bytes=20_000_000, source_duration=20.0 * 10) > 0

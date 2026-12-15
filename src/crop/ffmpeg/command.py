@@ -953,14 +953,79 @@ def build_estimate_command(
     )
 
 
+@dataclass(slots=True, frozen=True)
+class SampleStats:
+    """What one sample encode produced, and how heavy the matching source window was."""
+
+    seconds: float  # source seconds sampled
+    key_bytes: int
+    nonkey_bytes: int
+    key_count: int
+    frames: int
+    other_bytes: int  # audio etc.
+    source_bytes: int  # all packets of the source inside this window
+
+
+KEYINT = 250  # x264's default maximum keyframe interval, in frames
+COMPLEXITY_EXPONENT = 0.25  # how strongly the source's own bitrate shifts the estimate
+COMPLEXITY_CLAMP = (0.6, 1.6)
+
+
 def measured_size_kb(
     sizes_bytes: Sequence[int], windows: Sequence[TrimSpec], *, speed: float, out_duration: float
 ) -> int:
-    """Extrapolate sample file sizes to the whole output: bytes per output-second x duration."""
+    """Plain extrapolation of sample file sizes: bytes per output-second x duration."""
     sampled_seconds = sum((w.end - w.start) for w in windows) / max(speed, 1e-6)
     if sampled_seconds <= 0:
         raise ValueError("No sample footage to measure.")
     return round(sum(sizes_bytes) / sampled_seconds * out_duration / 1000)
+
+
+def extrapolate_size_kb(
+    samples: Sequence[SampleStats],
+    *,
+    speed: float,
+    out_duration: float,
+    kept_seconds: float,
+    source_bytes: int,
+    source_duration: float,
+) -> int:
+    """Predict the output size (KB) from sample encodes, correcting the two big biases.
+
+    1. Keyframes: a 2 s sample holds a whole keyframe (several times larger than a delta frame),
+       but a real export has one per `KEYINT` frames. Delta frames are extrapolated per frame and
+       keyframes are added back at the realistic count.
+    2. Input size: the source's average bitrate is compared with its bitrate inside the sampled
+       windows, so samples that happen to be busier (or quieter) than the clip overall are
+       scaled back towards it (dampened by `COMPLEXITY_EXPONENT`).
+    Intra-only outputs (GIF) and runs that sampled the whole clip skip the keyframe model.
+    """
+    sampled = sum(s.seconds for s in samples)
+    out_sampled = sampled / max(speed, 1e-6)
+    if out_sampled <= 0:
+        raise ValueError("No sample footage to measure.")
+    total = sum(s.key_bytes + s.nonkey_bytes + s.other_bytes for s in samples)
+    if sampled >= 0.98 * kept_seconds:
+        return round(total / 1000)  # the whole clip was encoded: that is the real size
+
+    frames = sum(s.frames for s in samples)
+    keys = sum(s.key_count for s in samples)
+    other_rate = sum(s.other_bytes for s in samples) / out_sampled
+    if frames == 0 or keys == 0 or keys / frames > 0.5:
+        raw = total / out_sampled * out_duration
+    else:
+        nonkey_rate = sum(s.nonkey_bytes for s in samples) / out_sampled
+        key_avg = sum(s.key_bytes for s in samples) / keys
+        out_frames = frames / out_sampled * out_duration
+        expected_keys = float(max(1, math.ceil(out_frames / KEYINT)))  # frame 0, 250, 500, ...
+        raw = (nonkey_rate + other_rate) * out_duration + key_avg * expected_keys
+
+    sample_source_rate = sum(s.source_bytes for s in samples) / sampled
+    overall_rate = source_bytes / max(source_duration, 1e-6)
+    if sample_source_rate > 0 and overall_rate > 0:
+        weight = (overall_rate / sample_source_rate) ** COMPLEXITY_EXPONENT
+        raw *= min(max(weight, COMPLEXITY_CLAMP[0]), COMPLEXITY_CLAMP[1])
+    return round(raw / 1000)
 
 
 # --------------------------------------------------------------------------------------

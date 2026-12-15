@@ -381,10 +381,12 @@ function isCropApplied(crop) {
   return crop.x > 0 || crop.y > 0 || crop.w < (m.display_width & ~1) || crop.h < (m.display_height & ~1);
 }
 
-async function syncOutputName() {
+// `force` re-asks the server even when the crop state is unchanged, e.g. after an export took
+// the current name (`name_1.mp4` -> `name_2.mp4`).
+async function syncOutputName({ force = false } = {}) {
   if (!state.video || !state.outputAuto) return;
   const cropped = isCropApplied(cropOverlay.crop);
-  if (cropped === state.outputCropped) return;
+  if (cropped === state.outputCropped && !force) return;
   state.outputCropped = cropped;
   const token = ++state.outputToken;
   const ext = (el.inputOutput.value.match(/\.[^./\\]+$/) ?? ['.mp4'])[0];
@@ -1539,6 +1541,7 @@ el.btnExport.addEventListener('click', async () => {
         el.exportStatusText.textContent = 'Completed';
         const sizeNote = snap.output_size ? ` (${formatSizeKb(snap.output_size / 1000)})` : '';
         showSavedResult('Saved: ', snap.output_path, sizeNote);
+        syncOutputName({ force: true });
         refreshHistory();
         scrollInspectorToEnd();
         announce('Video export completed');

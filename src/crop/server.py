@@ -26,7 +26,10 @@ from crop.ffmpeg.command import (
     TrimSpec,
     EXPORT_PRESETS,
     build_cropdetect_command,
+    SampleStats,
     build_estimate_command,
+    cut_duration,
+    extrapolate_size_kb,
     crop_from_percent,
     crop_is_full_frame,
     build_snapshot_command,
@@ -43,7 +46,7 @@ from crop.ffmpeg.command import (
     plan_estimate_samples,
     resolve_cut,
 )
-from crop.ffmpeg.probe import ProbeError, async_probe_payload, async_probe_video, build_media_report
+from crop.ffmpeg.probe import ProbeError, async_packet_stats, async_probe_payload, async_probe_video, build_media_report
 from crop.ffmpeg.runner import BatchItem, FFmpegRunner, detect_available_encoders
 from crop.registry import VideoEntry, VideoRegistry, sanitize_filename, suggest_output_path
 
@@ -402,8 +405,9 @@ def create_app(initial_video: Path | None = None) -> Starlette:
             return JSONResponse({"error": str(exc)}, status_code=400)
 
         sizes: list[int] = []
+        stats: list[SampleStats] = []
         try:
-            for argv in argvs:
+            for argv, window in zip(argvs, windows, strict=True):
                 code, _out, err = await asyncio.wait_for(runner.run_command(argv), timeout=120)
                 out_file = Path(argv[-1])
                 if code != 0 or not out_file.is_file():
@@ -412,6 +416,20 @@ def create_app(initial_video: Path | None = None) -> Starlette:
                         {"error": "Sample encode failed: " + " ".join(tail)}, status_code=422
                     )
                 sizes.append(out_file.stat().st_size)
+                try:
+                    made = await async_packet_stats(out_file)
+                    source = await async_packet_stats(
+                        meta.path, start=window.start, length=window.end - window.start
+                    )
+                except ProbeError:
+                    continue  # fall back to the plain extrapolation below
+                stats.append(
+                    SampleStats(
+                        seconds=window.end - window.start, key_bytes=made.key_bytes,
+                        nonkey_bytes=made.nonkey_bytes, key_count=made.key_count, frames=made.frames,
+                        other_bytes=made.other_bytes, source_bytes=source.total_bytes,
+                    )
+                )
         except TimeoutError:
             return JSONResponse({"error": "Sample encode timed out"}, status_code=504)
         finally:
@@ -419,7 +437,14 @@ def create_app(initial_video: Path | None = None) -> Starlette:
                 path.unlink(missing_ok=True)
 
         speed = options.gif_speed if options.output_format == "gif" else options.speed
-        kb = measured_size_kb(sizes, windows, speed=speed, out_duration=out_duration)
+        if len(stats) == len(windows):
+            kb = extrapolate_size_kb(
+                stats, speed=speed, out_duration=out_duration,
+                kept_seconds=cut_duration(cut, meta.duration),
+                source_bytes=meta.size_bytes, source_duration=meta.duration,
+            )
+        else:
+            kb = measured_size_kb(sizes, windows, speed=speed, out_duration=out_duration)
         return JSONResponse(
             {
                 "estimated_kb": kb,

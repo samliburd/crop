@@ -555,3 +555,70 @@ def build_media_report(payload: dict[str, Any], display_name: str, size_bytes: i
     if chapters:
         sections.append({"title": "Menu", "rows": [("Chapters", f"{len(chapters)}")]})
     return [{"title": sec["title"], "rows": [list(r) for r in sec["rows"]]} for sec in sections]
+
+
+# --------------------------------------------------------------------------------------
+# Packet statistics (used by the measured size estimate)
+# --------------------------------------------------------------------------------------
+
+
+@dataclass(slots=True, frozen=True)
+class PacketStats:
+    """Byte and frame counts read from container packets (no decoding)."""
+
+    key_bytes: int  # video keyframe packets
+    nonkey_bytes: int  # other video packets
+    key_count: int
+    frames: int  # video packets
+    other_bytes: int  # audio and everything else
+    total_bytes: int
+
+
+def packet_probe_args(path: Path, *, start: float | None = None, length: float | None = None) -> list[str]:
+    """ffprobe argv listing packet size/flags per stream, optionally limited to one window."""
+    args = [
+        "ffprobe", "-v", "error",
+        "-show_entries", "packet=stream_index,size,flags:stream=index,codec_type",
+        "-of", "json",
+    ]
+    if start is not None and length is not None:
+        args.extend(["-read_intervals", f"{max(0.0, start):.3f}%+{length:.3f}"])
+    args.append(str(path))
+    return args
+
+
+def parse_packet_stats(payload: dict[str, Any]) -> PacketStats:
+    """Fold ffprobe packet JSON into `PacketStats` for the first video stream."""
+    video_index = next(
+        (int(s["index"]) for s in payload.get("streams") or [] if s.get("codec_type") == "video"), 0
+    )
+    key_bytes = nonkey_bytes = key_count = frames = other = 0
+    for pkt in payload.get("packets") or []:
+        size = int(pkt.get("size") or 0)
+        if int(pkt.get("stream_index", -1)) == video_index:
+            frames += 1
+            if "K" in str(pkt.get("flags") or ""):
+                key_bytes += size
+                key_count += 1
+            else:
+                nonkey_bytes += size
+        else:
+            other += size
+    return PacketStats(key_bytes, nonkey_bytes, key_count, frames, other, key_bytes + nonkey_bytes + other)
+
+
+async def async_packet_stats(path: Path, *, start: float | None = None, length: float | None = None) -> PacketStats:
+    """Packet statistics for a whole file or one `start`/`length` window of it."""
+    proc = await asyncio.create_subprocess_exec(
+        *packet_probe_args(path, start=start, length=length),
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    stdout_bytes, stderr_bytes = await proc.communicate()
+    if proc.returncode != 0:
+        detail = stderr_bytes.decode(errors="replace").strip() or f"ffprobe exited with code {proc.returncode}"
+        raise ProbeError(f"Failed to read packets of '{path.name}': {detail}")
+    try:
+        return parse_packet_stats(json.loads(stdout_bytes.decode("utf-8")))
+    except json.JSONDecodeError as exc:
+        raise ProbeError(f"Invalid ffprobe JSON output for '{path.name}': {exc}") from exc
