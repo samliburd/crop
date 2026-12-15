@@ -157,6 +157,9 @@
             <md-outlined-button id="btn-step-fwd" type="button" title="Next frame (.)" disabled>
               +1f
             </md-outlined-button>
+            <md-outlined-button id="btn-snapshot" type="button" title="Save the current frame, cropped, as a PNG (S)" disabled>
+              Save frame
+            </md-outlined-button>
 
             <div class="time-readout" aria-label="Current playback time">
               <span id="time-current">00:00.00</span>
@@ -247,6 +250,11 @@
               <md-outlined-text-field id="input-w" label="Width" type="number" step="any" value="0" disabled></md-outlined-text-field>
               <md-outlined-text-field id="input-h" label="Height" type="number" step="any" value="0" disabled></md-outlined-text-field>
             </div>
+
+            <div class="action-row">
+              <md-outlined-button id="btn-center-crop" type="button" title="Centre the crop box in the frame" disabled>Center</md-outlined-button>
+              <md-outlined-button id="btn-detect-crop" type="button" title="Detect black borders and crop them away" disabled>Detect borders</md-outlined-button>
+            </div>
           </div>
         </details>
 
@@ -270,7 +278,7 @@
               <md-outlined-text-field id="input-trim-end" label="End (s)" type="number" step="any" value="0" disabled></md-outlined-text-field>
             </div>
 
-            <div class="segment-actions">
+            <div class="action-row">
               <md-outlined-button id="btn-add-segment" type="button" title="Keep the current trim range as a segment" disabled>Add segment</md-outlined-button>
               <md-outlined-button id="btn-cut-out" type="button" title="Remove the current trim range and keep everything else" disabled>Cut out</md-outlined-button>
               <md-text-button id="btn-clear-segments" type="button" disabled>Clear</md-text-button>

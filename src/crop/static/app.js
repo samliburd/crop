@@ -32,6 +32,9 @@ const el = {
   btnPlay: document.getElementById('btn-play'),
   btnStepBack: document.getElementById('btn-step-back'),
   btnStepFwd: document.getElementById('btn-step-fwd'),
+  btnSnapshot: document.getElementById('btn-snapshot'),
+  btnCenterCrop: document.getElementById('btn-center-crop'),
+  btnDetectCrop: document.getElementById('btn-detect-crop'),
   btnSetIn: document.getElementById('btn-set-in'),
   btnSetOut: document.getElementById('btn-set-out'),
   chkLoopTrim: document.getElementById('chk-loop-trim'),
@@ -344,6 +347,9 @@ function loadVideoEntry(entry) {
     el.btnExport,
     el.btnAddSegment,
     el.btnCutOut,
+    el.btnSnapshot,
+    el.btnCenterCrop,
+    el.btnDetectCrop,
   ]) {
     control.disabled = false;
   }
@@ -961,6 +967,21 @@ el.btnCopyCmd.addEventListener('click', async () => {
 // Export Job Execution & SSE Progress
 // Bring the bottom of the aside (progress, result, Reveal) into frame. Scrolling its last
 // child also scrolls the page when the layout stacks at the small breakpoint.
+function showSavedResult(prefix, outputPath, note = '') {
+  const pathSpan = document.createElement('span');
+  pathSpan.style.userSelect = 'all';
+  pathSpan.textContent = outputPath;
+  el.exportResult.replaceChildren(prefix, pathSpan, note);
+  el.exportResult.className = 'export-result is-success';
+  state.lastExportedPath = outputPath;
+  el.btnReveal.hidden = false;
+}
+
+function showResultError(message) {
+  el.exportResult.textContent = message;
+  el.exportResult.className = 'export-result is-error';
+}
+
 function scrollInspectorToEnd() {
   const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   document
@@ -1017,14 +1038,8 @@ el.btnExport.addEventListener('click', async () => {
         el.exportProgress.indeterminate = false;
         el.exportProgress.value = 1;
         el.exportStatusText.textContent = 'Completed';
-        const pathSpan = document.createElement('span');
-        pathSpan.style.userSelect = 'all';
-        pathSpan.textContent = snap.output_path;
         const sizeNote = snap.output_size ? ` (${formatSizeKb(snap.output_size / 1000)})` : '';
-        el.exportResult.replaceChildren('Saved: ', pathSpan, sizeNote);
-        el.exportResult.className = 'export-result is-success';
-        state.lastExportedPath = snap.output_path;
-        el.btnReveal.hidden = false;
+        showSavedResult('Saved: ', snap.output_path, sizeNote);
         scrollInspectorToEnd();
         announce('Video export completed');
       } else if (snap.status === 'failed' || snap.status === 'cancelled') {
@@ -1069,6 +1084,73 @@ el.btnReveal.addEventListener('click', async () => {
   });
 });
 
+// Frame snapshot, centre, border detection
+async function saveSnapshot() {
+  if (!state.video || el.btnSnapshot.disabled) return;
+  el.btnSnapshot.disabled = true;
+  try {
+    const resp = await fetch(`/api/videos/${state.video.video_id}/snapshot`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        t: trimBar.currentTime,
+        crop: { ...cropOverlay.crop },
+        format: 'png',
+        rotate: Number(el.selectRotate.value) || 0,
+        flip_h: el.chkFlipH.checked,
+        flip_v: el.chkFlipV.checked,
+      }),
+    });
+    const data = await resp.json();
+    if (!resp.ok) throw new Error(data.error || 'Could not save frame');
+    showSavedResult('Saved frame: ', data.output_path);
+    announce('Frame saved');
+  } catch (err) {
+    showResultError(err.message || String(err));
+  } finally {
+    el.btnSnapshot.disabled = false;
+    scrollInspectorToEnd();
+  }
+}
+
+el.btnSnapshot.addEventListener('click', saveSnapshot);
+
+el.btnCenterCrop.addEventListener('click', () => {
+  if (!state.video) return;
+  const { display_width: dw, display_height: dh } = state.video.metadata;
+  const { w, h } = cropOverlay.crop;
+  cropOverlay.setCrop(
+    { x: Math.round((dw - w) / 2), y: Math.round((dh - h) / 2), w, h },
+    { notify: true },
+  );
+  announce('Crop centred');
+});
+
+el.btnDetectCrop.addEventListener('click', async () => {
+  if (!state.video) return;
+  el.btnDetectCrop.disabled = true;
+  el.btnDetectCrop.textContent = 'Detecting…';
+  try {
+    const resp = await fetch(`/api/videos/${state.video.video_id}/cropdetect`, { method: 'POST' });
+    const data = await resp.json();
+    if (!resp.ok) throw new Error(data.error || 'Border detection failed');
+    if (data.borders_found) {
+      setActiveAspect('free');
+      cropOverlay.setCrop(data.crop, { notify: true });
+      announce('Black borders detected and cropped');
+    } else {
+      el.exportResult.className = 'export-result';
+      el.exportResult.textContent = 'No black borders detected.';
+      announce('No black borders detected');
+    }
+  } catch (err) {
+    showResultError(err.message || String(err));
+  } finally {
+    el.btnDetectCrop.disabled = false;
+    el.btnDetectCrop.textContent = 'Detect borders';
+  }
+});
+
 // Global Keyboard Shortcuts (outside text inputs / Material fields)
 document.addEventListener('keydown', (event) => {
   const tag = event.target.tagName.toLowerCase();
@@ -1092,6 +1174,8 @@ document.addEventListener('keydown', (event) => {
     el.btnStepBack.click();
   } else if (event.key === '.') {
     el.btnStepFwd.click();
+  } else if (event.key === 's' || event.key === 'S') {
+    saveSnapshot();
   }
 });
 

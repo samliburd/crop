@@ -109,6 +109,17 @@ class FFmpegRunner:
         self.proxy_tasks: dict[str, asyncio.Task[Path]] = {}
         self.proxy_errors: dict[str, str] = {}
 
+    async def run_command(self, argv: list[str]) -> tuple[int, bytes, bytes]:
+        """Run one short ffmpeg command to completion; return (exit code, stdout, stderr)."""
+        proc = await asyncio.create_subprocess_exec(
+            *argv,
+            stdin=asyncio.subprocess.DEVNULL,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        stdout_bytes, stderr_bytes = await proc.communicate()
+        return proc.returncode if proc.returncode is not None else -1, stdout_bytes, stderr_bytes
+
     async def extract_frame(
         self,
         source: Path,

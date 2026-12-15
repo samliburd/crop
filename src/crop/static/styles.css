@@ -883,7 +883,7 @@ details:not([open]) > .section-header .chevron-open {
 }
 
 /* Keep-segments: list under the trim fields and blocks on the timeline */
-.segment-actions {
+.action-row {
   display: flex;
   flex-wrap: wrap;
   align-items: center;

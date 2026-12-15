@@ -282,3 +282,53 @@ def test_api_presets_and_size_estimate(sample_video: Path, tmp_path: Path) -> No
         assert gif["estimated_kb"] is None
         bad = client.post("/api/export/command", json={**base, "rotate": 45})
         assert bad.status_code == 400
+
+
+@pytest.fixture
+def letterboxed_video(tmp_path: Path) -> Path:
+    """320x180 test pattern padded with 30 px black bars top and bottom (320x240)."""
+    target = tmp_path / "boxed.mp4"
+    subprocess.run(
+        [
+            "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+            "-f", "lavfi", "-i", "testsrc=duration=3:size=320x180:rate=15",
+            "-vf", "pad=320:240:0:30:black", "-c:v", "libx264", "-pix_fmt", "yuv420p", str(target),
+        ],
+        check=True,
+    )
+    return target
+
+
+def test_api_snapshot_saves_cropped_frame_without_overwriting(sample_video: Path) -> None:
+    app = create_app(initial_video=sample_video)
+    with TestClient(app) as client:
+        video_id = client.get("/api/videos/current").json()["video"]["video_id"]
+        body = {"t": 0.5, "crop": {"x": 0, "y": 0, "w": 320, "h": 180}, "format": "png", "rotate": 90}
+        first = client.post(f"/api/videos/{video_id}/snapshot", json=body)
+        assert first.status_code == 200, first.text
+        path = Path(first.json()["output_path"])
+        assert path.suffix == ".png" and path.is_file() and path.parent == sample_video.parent
+        meta = probe_video(path)  # an image probes as a one-frame video
+        assert (meta.display_width, meta.display_height) == (180, 320)  # cropped, then rotated
+
+        second = Path(client.post(f"/api/videos/{video_id}/snapshot", json=body).json()["output_path"])
+        assert second != path and second.is_file()  # never clobbers an earlier snapshot
+
+        assert client.post(f"/api/videos/{video_id}/snapshot", json={"format": "gif"}).status_code == 400
+        assert client.post("/api/videos/nope/snapshot", json={}).status_code == 404
+
+
+def test_api_cropdetect_finds_black_bars(letterboxed_video: Path, sample_video: Path) -> None:
+    app = create_app(initial_video=letterboxed_video)
+    with TestClient(app) as client:
+        video_id = client.get("/api/videos/current").json()["video"]["video_id"]
+        data = client.post(f"/api/videos/{video_id}/cropdetect").json()
+        assert data["borders_found"] is True
+        crop = data["crop"]
+        assert (crop["x"], crop["w"]) == (0, 320)
+        assert crop["y"] in (30, 28, 32) and crop["h"] in (180, 182, 184, 178)  # round=2 tolerance
+
+    clean = create_app(initial_video=sample_video)
+    with TestClient(clean) as client:
+        video_id = client.get("/api/videos/current").json()["video"]["video_id"]
+        assert client.post(f"/api/videos/{video_id}/cropdetect").json()["borders_found"] is False

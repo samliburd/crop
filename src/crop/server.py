@@ -25,6 +25,9 @@ from crop.ffmpeg.command import (
     ExportOptions,
     TrimSpec,
     EXPORT_PRESETS,
+    build_cropdetect_command,
+    build_snapshot_command,
+    parse_cropdetect_output,
     build_export_commands,
     estimate_output_size_kb,
     export_output_duration,
@@ -220,6 +223,17 @@ def _parse_export_payload(
     return crop, trim, segments, options, output_path
 
 
+def _unique_path(directory: Path, stem: str, suffix: str, reserved: set[Path] | None = None) -> Path:
+    """Pick `<stem><suffix>`, `<stem>_2<suffix>`, ... that neither exists nor is already reserved."""
+    taken = reserved or set()
+    candidate = directory / f"{stem}{suffix}"
+    index = 2
+    while candidate.exists() or candidate in taken:
+        candidate = directory / f"{stem}_{index}{suffix}"
+        index += 1
+    return candidate
+
+
 def create_app(initial_video: Path | None = None) -> Starlette:
     """Create the Starlette ASGI application for the video cropper."""
     registry = VideoRegistry()
@@ -250,6 +264,74 @@ def create_app(initial_video: Path | None = None) -> Starlette:
                 "platform": sys.platform,
                 "encoders": detect_available_encoders(),
             }
+        )
+
+    async def save_snapshot(request: Request) -> JSONResponse:
+        entry = registry.get(request.path_params["video_id"])
+        if entry is None:
+            return JSONResponse({"error": "Video not found"}, status_code=404)
+        try:
+            payload = await request.json()
+        except json.JSONDecodeError:
+            return JSONResponse({"error": "Invalid JSON body"}, status_code=400)
+
+        meta = entry.metadata
+        try:
+            timestamp = max(0.0, min(float(payload.get("t", 0.0)), meta.duration))
+            fmt = str(payload.get("format", "png")).lower()
+            if fmt not in {"png", "jpg"}:
+                raise ValueError(f"Unsupported snapshot format: {fmt!r}")
+            options = ExportOptions(
+                rotate=int(payload.get("rotate", 0)),
+                flip_h=bool(payload.get("flip_h", False)),
+                flip_v=bool(payload.get("flip_v", False)),
+            )
+            crop_raw = payload.get("crop")
+            crop = (
+                CropSpec(
+                    x=int(crop_raw.get("x", 0)), y=int(crop_raw.get("y", 0)),
+                    w=int(crop_raw.get("w", meta.display_width)), h=int(crop_raw.get("h", meta.display_height)),
+                )
+                if isinstance(crop_raw, dict)
+                else None
+            )
+            ms = round(timestamp * 1000)
+            stem = f"{meta.path.stem}_frame_{ms // 60000:02d}m{ms // 1000 % 60:02d}s{ms % 1000:03d}"
+            output_path = _unique_path(entry.default_output_path.parent, stem, f".{fmt}").resolve()
+            argv = build_snapshot_command(
+                meta.path, output_path, timestamp=timestamp,
+                frame_width=meta.display_width, frame_height=meta.display_height,
+                crop=crop, options=options,
+            )
+        except (ValueError, TypeError) as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
+
+        code, _out, err = await runner.run_command(argv)
+        if code != 0 or not output_path.is_file():
+            detail = err.decode(errors="replace").strip().splitlines()[-1:] or ["Frame export failed"]
+            return JSONResponse({"error": detail[0]}, status_code=500)
+        return JSONResponse({"output_path": str(output_path)})
+
+    async def detect_crop(request: Request) -> JSONResponse:
+        entry = registry.get(request.path_params["video_id"])
+        if entry is None:
+            return JSONResponse({"error": "Video not found"}, status_code=404)
+        meta = entry.metadata
+        # Sample a few windows across the clip and merge them, so a dark opening scene
+        # does not hide the real picture area.
+        length = min(2.0, max(0.5, meta.duration))
+        latest = max(0.0, meta.duration - length)
+        starts = sorted({min(latest, meta.duration * frac) for frac in (0.15, 0.5, 0.8)})
+        results = await asyncio.gather(
+            *(runner.run_command(build_cropdetect_command(meta.path, start=start, length=length)) for start in starts)
+        )
+        found = parse_cropdetect_output([err.decode(errors="replace") for _code, _out, err in results])
+        if found is None:
+            return JSONResponse({"error": "Could not detect a crop area"}, status_code=422)
+        norm = normalize_crop(found, meta.display_width, meta.display_height, even_snap=True)
+        full = norm == CropSpec(0, 0, meta.display_width & ~1, meta.display_height & ~1)
+        return JSONResponse(
+            {"crop": {"x": norm.x, "y": norm.y, "w": norm.w, "h": norm.h}, "borders_found": not full}
         )
 
     async def list_presets(_request: Request) -> JSONResponse:
@@ -557,6 +639,8 @@ def create_app(initial_video: Path | None = None) -> Starlette:
         Route("/api/videos/upload", upload_video, methods=["POST"]),
         Route("/api/videos/{video_id}/stream", stream_video, methods=["GET"]),
         Route("/api/videos/{video_id}/frame", get_frame, methods=["GET"]),
+        Route("/api/videos/{video_id}/snapshot", save_snapshot, methods=["POST"]),
+        Route("/api/videos/{video_id}/cropdetect", detect_crop, methods=["POST"]),
         Route("/api/videos/{video_id}/proxy", trigger_proxy, methods=["POST"]),
         Route("/api/videos/{video_id}/proxy", proxy_endpoint, methods=["GET"]),
         Route("/api/export/command", preview_command, methods=["POST"]),
