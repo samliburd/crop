@@ -67,12 +67,15 @@ graph TD
     StaticDir --> AppJs["app.js (Controller & SSE client)"]
     StaticDir --> CropJs["crop_overlay.js (SVG Pointer Events)"]
     StaticDir --> TrimJs["trim_bar.js (Unified trim timeline)"]
+    StaticDir --> ThemeJs["theme.js / theme_boot.js (Appearance settings)"]
+    StaticDir --> ThemesCss["themes.css (Generated Material You palettes)"]
     StaticDir --> Vendor["vendor/ (bundled @material/web, self-hosted fonts)"]
 
     Root --> TestsDir["tests/"]
     TestsDir --> TestCmd["test_command.py"]
     TestsDir --> TestProbe["test_probe.py"]
     TestsDir --> TestE2E["test_api_e2e.py"]
+    TestsDir --> TestStatic["test_static_assets.py"]
 ```
 
 ### Configuration & Workspace Files
@@ -84,7 +87,7 @@ graph TD
 | [`uv.lock`](./uv.lock) | Cross-platform resolved dependency lockfile managed by `uv`. |
 | [`skills-lock.json`](./skills-lock.json) | Records locally installed `.agents/skills/` packages and upstream source hashes. |
 | [`.gitignore`](./.gitignore) | Excludes `__pycache__/`, `*.py[oc]`, `build/`, `dist/`, `wheels/`, `*.egg-info`, and `.venv`. |
-| [`README.md`](./README.md) | Repository README placeholder. |
+| [`README.md`](./README.md) | Install, usage and feature overview. |
 | [`docs/`](./docs) | Standalone per-submodule technical manuals stitched into Section 5 of [`ARCHITECTURE.md`](./ARCHITECTURE.md). |
 
 ### Package & Namespace Wiring
@@ -705,6 +708,9 @@ flowchart TD
 | Direct `ffmpeg`/`ffprobe` `subprocess` execution over `kkroening/ffmpeg-python` or `ffplay` | Direct `subprocess` ([`probe.py`](./src/crop/ffmpeg/probe.py), [`command.py`](./src/crop/ffmpeg/command.py), [`runner.py`](./src/crop/ffmpeg/runner.py)) avoids unmaintained third-party wrapper bugs on Python 3.14, enables real-time `-progress pipe:1` SSE telemetry and `terminate()`/`kill()` cancellation, and guarantees 1:1 parity with the copyable UI command. | Manual argument-list construction must be maintained in [`command.py`](./src/crop/ffmpeg/command.py) rather than using a fluent graph DSL. |
 | Local Starlette/Uvicorn web UI over desktop GUI (`PySide6`/`Tkinter`) or Node/Electron | Reuses the `uv` Python 3.14 workspace with pure-Python runtime dependencies ([`pyproject.toml`](./pyproject.toml)), avoids Python 3.14 binary wheel gaps, and leverages native HTML5 `<video>`, SVG Pointer Events, and `@material/web`. | Opening a browser tab replaces a standalone native desktop window; requires loopback HTTP streaming. |
 | Hybrid Range streaming + frame/H.264 proxy fallback | Direct `206 Partial Content` streaming ([`server.py`](./src/crop/server.py)) provides instant seeking for H.264/WebM, while `/frame` + background `/proxy` ([`runner.py`](./src/crop/ffmpeg/runner.py)) guarantees MKV, ProRes, and 10-bit HEVC footage remains editable. | Non-browser codecs incur background CPU/GPU proxy transcoding overhead in `cache_dir` before smooth playback begins. |
+| Batch queue runs files sequentially with one shared option set; crop travels as percentages | One ffmpeg process at a time keeps CPU/VideoToolbox contention predictable, and percentage crops adapt to mixed resolutions. | No per-file crop or trim in a batch (each file exports in full). |
+| Themes: generated `themes.css` from Material You TonalSpot, applied via `data-palette`/`data-mode` on `<html>` | Real M3 tonal palettes (light and dark) with zero runtime colour maths and no flash (a synchronous boot script sets the attributes). | `themes.css` is a build artifact; adding a palette means rerunning the generator from a scratch directory (documented in `docs/frontend.md`). |
+| Rotate/flip applied after crop, output only | Crop coordinates keep matching the displayed (auto-rotated) frame, so no coordinate transforms are needed. | The preview is not rotated. |
 | Always-on even-pixel (`mod 2`) snapping without UI toggle | H.264 and HEVC `yuv420p` encoders fail on odd dimensions; defaulting `even_snap=True` in [`command.py`](./src/crop/ffmpeg/command.py) and [`crop_overlay.js`](./src/crop/static/crop_overlay.js) prevents preventable `ffmpeg` export failures. | Users cannot produce odd-dimension crops (e.g., `101x101`) without modifying the backend/frontend snap constraint. |
 | Vendored `@material/web` bundle and self-hosted Roboto / Material Symbols subset (`static/vendor/`) | The UI works fully offline, loads one ~58 KB gzipped script instead of the full `all.js` module graph, and is pinned to a known `@material/web` version. Matches the local-first purpose of the tool. Deviates from the `quick-start.md` CDN prototyping path in favour of its production guidance (bundle resolved bare specifiers). | The bundle is a committed build artifact: adding a component, adding an icon, or upgrading `@material/web` means rebuilding it (see [`docs/frontend.md`](./docs/frontend.md#vendored-assets-staticvendor)). No Node tooling lives in the repo. |
 | `<md-outlined-text-field type="number" step="any">` without static `min`/`max` | Circumvents Material Web's `ElementInternals.setValidity()` `TypeError` during simultaneous `disabled`/decimal `value` updates ([`index.html`](./src/crop/static/index.html), [`trim_bar.js`](./src/crop/static/trim_bar.js)), delegating clamping to JS and backend validators. | Relies on `CropOverlay`, `TrimBar`, and `command.py` rather than native HTML tooltip validation bubbles. |

@@ -5,11 +5,19 @@ A local video cropper with a browser UI, powered by ffmpeg. Open a video, drag a
 ## Features
 
 - **Crop** with a draggable box, aspect-ratio chips and numeric fields. Hold `Shift` for 1:1 or axis lock, and `Option`/`Alt` to draw or resize from the centre.
-- **Trim** with in/out handles on a timeline, loop playback of the trimmed range and frame stepping.
+- **Trim** with in/out handles on a timeline, loop playback of the trimmed range and frame stepping. A thumbnail strip and audio waveform sit behind the trim bar.
+- **Multiple segments:** keep several ranges (or cut ranges out) and they are joined in one export.
+- **Crop helpers:** centre the box, auto-detect black borders, nudge with the arrow keys (`Shift` = 10 px) and save the cropped frame as a PNG (`S`).
 - **Export formats**
-  - **Video (MP4):** H.264 via `libx264` or VideoToolbox, or HEVC via VideoToolbox, with a CRF-style quality slider and audio copy, AAC or mute.
+  - **Video (MP4):** H.264 via `libx264` or VideoToolbox, or HEVC via VideoToolbox, with a CRF-style quality slider or a **target file size** (two-pass x264), and audio copy, AAC or mute.
   - **Animated GIF:** palette-optimised, with max size, FPS, speed and optional denoise.
   - **WebM (VP9, two-pass):** pick a target file size and the bitrate is derived from the clip length, with Opus audio at 64 kbps.
+  - **Audio only:** MP3, M4A (AAC) or Opus.
+- **Presets** for Discord (10 MB / 50 MB), Slack GIF, WhatsApp and X/Twitter. They just fill in the form, so tweak them freely.
+- **Resize, speed, fps, rotate and flip** options, with an estimated output size shown before you export.
+- **Batch export:** run a list of files through the same settings, with the crop applied as a percentage of each frame.
+- **Recent exports** panel with copy-path and reveal actions.
+- **Appearance:** light, dark or system mode and seven Material colour themes, from the settings icon. Press `?` for the keyboard shortcuts.
 - **Live command preview** of the exact `ffmpeg` command(s), so you can copy and run them yourself.
 - **Full-quality exports.** Exports always read the original file. Videos the browser can't play (for example MKV/FFV1 or 10-bit HEVC) get a background H.264 preview proxy, used only for playback.
 - Rotation-aware coordinates, even-dimension snapping, export progress with cancel, and "Reveal in Finder" on macOS.

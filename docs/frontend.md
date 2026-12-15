@@ -33,7 +33,8 @@ flowchart TD
 | `el` | `app.js` | DOM element reference map | Cached references to topbar, stage, transport, inspector, and export controls. |
 | `state` | `app.js` | Mutable UI state object | Tracks `video`, `usingProxy`, `usingFrameFallback`, `proxyPollTimer`, `commandTimer`, `activeJobId`, `exportEventSource`, `lastExportedPath`, `currentAspect`, and `frameFetchController`. |
 | `copyTimers` / `lastCopyMessage` | `app.js` | `WeakMap` / `string` | Manages copy feedback timeout and VoiceOver duplicate-message `\u00A0` disambiguation. |
-| `--md-sys-color-*` | `styles.css` | CSS custom properties on `:root` | Material Design 3 dark tonal tokens seeded around `rgb(159, 134, 255)` (`#9f86ff`) primary and `#121216` neutral surfaces. |
+| `--md-sys-color-*` | `styles.css` | CSS custom properties on `:root` | Hand-tuned Material Design 3 dark tokens seeded around `rgb(159, 134, 255)` (`#9f86ff`) primary and `#121216` neutral surfaces: the default "Lavender / Dark" theme. Other palettes override these from `themes.css`. |
+| `PALETTES` / `MODES` | `theme.js` | Arrays | Seven palettes (lavender, blue, teal, green, amber, coral, rose) and modes `system` / `light` / `dark`. Stored in `localStorage` key `crop.theme`. |
 
 ## Vendored assets (`static/vendor/`)
 
@@ -41,11 +42,11 @@ The UI makes no external network requests. `@material/web`, Roboto and the icon 
 
 | File | Purpose |
 | :--- | :--- |
-| `material-web.entry.js` | Source entry: imports only the components the UI uses (filled/tonal/outlined/text buttons, checkbox, chip-set, filter-chip, dialog, divider, icon, linear-progress, outlined-select, select-option, slider, outlined-text-field) plus the M3 typescale stylesheet. |
+| `material-web.entry.js` | Source entry: imports only the components the UI uses (filled/tonal/outlined/text buttons, icon-button, checkbox, chip-set, filter-chip, dialog, divider, icon, linear-progress, outlined-select, select-option, slider, outlined-text-field) plus the M3 typescale stylesheet. |
 | `material-web.js` | Minified ESM bundle built from the entry (~270 KB, ~58 KB gzipped). Loaded by `index.html` with `<script type="module">` and `modulepreload`. |
 | `fonts.css` | `@font-face` rules for the fonts below. |
 | `fonts/roboto-latin.woff2` | Roboto variable font, latin subset (weights 100-900). |
-| `fonts/material-symbols-outlined.woff2` | Material Symbols Outlined subset containing only `content_copy`, `content_cut`, `folder_open`, `info`, `keyboard_arrow_down`, `keyboard_arrow_right`, `video_file`. |
+| `fonts/material-symbols-outlined.woff2` | Material Symbols Outlined subset containing only `content_copy`, `content_cut`, `folder_open`, `info`, `keyboard_arrow_down`, `keyboard_arrow_right`, `settings`, `video_file`. |
 
 There is no Node tooling in the repo: no `package.json`, lockfile or `node_modules`. The bundle is a committed build artifact, regenerated only when a component or icon is added or `@material/web` is upgraded.
 
@@ -59,6 +60,32 @@ cp <repo>/src/crop/static/vendor/material-web.entry.js entry.js
 ```
 
 **Add or change an icon**: icons are a fixed subset. Fetch a new one from `https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:opsz,wght,FILL,GRAD@20..24,400,0,0&icon_names=<comma-separated, alphabetical>&display=block` (send a modern Chrome `User-Agent` to get `woff2`), download the `src: url(...)` file to `fonts/material-symbols-outlined.woff2`, and update the glyph list in `fonts.css` and above. Component internals (chip check mark, select arrow, checkbox tick) are inline SVG and need no icon font.
+
+## Themes
+
+`<html data-palette data-mode>` selects the colour set. `theme_boot.js` runs synchronously in `<head>` and applies the saved choice before first paint (no flash); `theme.js` (`initThemeSettings()`) drives the Appearance dialog opened by the settings icon button in the top bar: mode chips plus palette swatches. `System` follows `prefers-color-scheme` live. `index.html` declares `color-scheme: dark light` and `theme-color` follows the active surface colour.
+
+`themes.css` is **generated**, never hand-edited: for each palette it holds a light and a dark `--md-sys-color-*` token set from Material You's TonalSpot scheme (the Lavender + Dark pair is the base set in `styles.css`), plus the `.theme-swatch` colours for the picker. Regenerate from a scratch directory outside the repo (same rule as the bundle):
+
+```sh
+B=$(mktemp -d) && cd "$B" && npm init -y >/dev/null && npm i @material/material-color-utilities esbuild
+# gen-themes.mjs: for each seed, SchemeTonalSpot(Hct.fromInt(argbFromHex(seed)), isDark, 0) ->
+#   MaterialDynamicColors roles -> `:root[data-palette][data-mode] { --md-sys-color-*: ... }`
+./node_modules/.bin/esbuild gen-themes.mjs --bundle --platform=node --format=esm --outfile=gen.mjs
+node gen.mjs > <repo>/src/crop/static/themes.css
+```
+
+(Node cannot import the package's extensionless ESM directly, hence the esbuild step.) To add a palette, add a seed to the generator, a swatch button in `index.html` and the id to `PALETTES` in `theme.js`; `tests/test_static_assets.py` fails if they disagree. Overlays that sit on the video (`.crop-pill`, `.proxy-banner`) intentionally stay dark in every theme; everything else must use tokens (`color-mix()` for translucency), never colour literals.
+
+## Editing, timeline and workflow UI
+
+- **Export settings**: preset select (`/api/presets`), format (Video / GIF / WebM / Audio only), rate mode (quality CRF or target size), max dimension, speed, fps, rotate and flip checkboxes. `syncFormatUI()` shows the option group for the chosen format; `buildOptionsPayload()` is the single place options are serialised. A live size estimate sits under the command preview.
+- **Segments**: `#btn-add-segment` keeps the current In/Out range, `#btn-cut-out` removes it from the kept set, Clear resets. `subtractRange()` / `setSegments()` / `renderSegments()` maintain the list and the translucent blocks in `#segment-layer`.
+- **Crop helpers**: Centre, Detect borders (`/cropdetect`), arrow-key nudging (Shift = 10 px) and Save frame (`S`, `/snapshot`).
+- **Timeline lanes**: a thumbnail strip and an audio waveform behind the trim bar, requested at the current lane width (ResizeObserver, 300 ms debounce).
+- **Recent exports**: `refreshHistory()` / `renderHistory()` list this session's jobs with copy-path and reveal actions.
+- **Batch**: top-bar `Batch…` opens a dialog (`#batch-dialog`) taking one path per line; it posts to `/api/batch` with the current settings and crop expressed as percentages (`batchCropPercent()`), then polls `/api/batch/{id}`.
+- **Shortcuts**: `?` opens the shortcut reference dialog (also linked from the Appearance dialog).
 
 ## Symbol & Function Inventory
 

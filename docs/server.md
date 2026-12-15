@@ -64,7 +64,9 @@ sequenceDiagram
 | `_parse_range_header` | `(range_header: str, file_size: int) -> tuple[int, int] \| None` | Parses `bytes=start-end`, `bytes=start-`, and suffix `bytes=-N` ranges; returns `None` if malformed or unsatisfiable. |
 | `_iter_file_range` | `async (path: Path, start: int, end: int, request: Request \| None = None) -> AsyncIterator[bytes]` | Seeks to `start` and yields `CHUNK_SIZE` blocks (read in a worker thread) up to inclusive byte `end`, returning early once `request.is_disconnected()` so aborted browser range requests stop reading and writing immediately. |
 | `_range_file_response` | `(request: Request, file_path: Path) -> Response` | Emits `200` (full stream), `206` (`Content-Range` + `Accept-Ranges: bytes`), `404`, or `416`. |
-| `_parse_export_payload` | `(payload: dict[str, Any], entry: VideoEntry) -> tuple[CropSpec, TrimSpec \| None, ExportOptions, Path]` | Extracts and validates crop, trim, encoder, audio, overwrite, and output path; raises `ValueError` if output equals source. |
+| `_parse_options` | `(payload: dict[str, Any]) -> ExportOptions` | Builds validated `ExportOptions` (format, rate mode, scale, speed, fps, rotate/flip, audio format, presets-derived fields). Shared by single and batch export. |
+| `_parse_export_payload` | `(payload: dict[str, Any], entry: VideoEntry) -> tuple[CropSpec, TrimSpec \| None, list[TrimSpec], ExportOptions, Path]` | Extracts and validates crop, trim, segments, options and output path (forced suffix for audio/gif/webm); raises `ValueError` if output equals source. |
+| `_unique_path` | `(path: Path, reserved: set[Path]) -> Path` | Picks the first unused `<stem>_N` name, also avoiding names already claimed by earlier items of the same batch. |
 | `create_app` | `(initial_video: Path \| None = None) -> Starlette` | Builds the Starlette ASGI app with lifespan hooks, API route closures, and `/static` mount. |
 
 ## HTTP API Route Matrix
@@ -85,6 +87,15 @@ sequenceDiagram
 | `POST /api/export` | Export JSON payload | `202` `ExportJob` snapshot, `400` on validation error, `404` on unknown video, or `409` on existing file without `overwrite=true`. |
 | `GET /api/export/{job_id}/progress` | Path `job_id` | `200` `text/event-stream` SSE snapshots until terminal job state, or `404`. |
 | `POST /api/export/{job_id}/cancel` | Path `job_id` | Terminates active `ffmpeg` job and returns updated `ExportJob` snapshot (`404` if unknown). |
+| `GET /api/presets` | None | `200` `{ presets }` from `EXPORT_PRESETS`. |
+| `POST /api/videos/{video_id}/snapshot` | Export payload (crop) + `t` | Writes a cropped PNG next to the source (unique `_frame_<n>` name) and returns `{ output_path }`. |
+| `POST /api/videos/{video_id}/cropdetect` | None | Runs `cropdetect`; returns `{ crop }` or `{ crop: null }` when no borders are found. |
+| `GET /api/videos/{video_id}/timeline/thumbnails` | Query `tiles`, `aspect` | `image/jpeg` thumbnail strip (height `THUMB_HEIGHT = 36`), cached in `cache_dir`. |
+| `GET /api/videos/{video_id}/timeline/waveform` | Query `w` | `image/png` waveform, cached in `cache_dir`; `404` when the video has no audio. |
+| `GET /api/exports` | None | `200` `{ exports }` recent jobs from this session, newest first (history panel). |
+| `POST /api/batch` | JSON `{ paths, crop_percent, options, ... }` | `202` batch snapshot. Same settings for every file, crop as percent of each frame, full clips, unique `<stem>_cropped[_N]` outputs next to each source. |
+| `GET /api/batch/{batch_id}` | Path `batch_id` | `200` batch snapshot with per-item status and output size. |
+| `POST /api/batch/{batch_id}/cancel` | Path `batch_id` | Cancels the running item and skips the queued ones. |
 | `POST /api/reveal` | JSON `{ path }` | Runs `open -R <path>` on macOS (`501` on other OSes, `404` if missing). |
 | `GET /static/*` | Static asset path | Serves files from `STATIC_DIR` via Starlette `StaticFiles`. |
 

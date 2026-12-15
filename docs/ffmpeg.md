@@ -58,6 +58,27 @@ sequenceDiagram
 | `JobStatus` | `runner.py` | `Literal["queued", "running", "completed", "failed", "cancelled"]` | Export lifecycle state machine states. |
 | `ExportJob` | `runner.py` | Dataclass (`slots=True`) | Tracks `job_id`, `video_id`, `output_path`, `command`, `target_duration`, progress telemetry (`progress`, `fps`, `speed`, `out_time`), `process`, and `_subscribers` SSE queues. |
 
+### Export engine additions
+
+All of this lives in the pure `command.py` and is shared by `/api/export/command`, `/api/export` and `/api/batch`.
+
+| Feature | `ExportOptions` / helper | Behaviour |
+| :--- | :--- | :--- |
+| Presets | `EXPORT_PRESETS` (`GET /api/presets`) | Discord 10 MB / 50 MB, Slack GIF, WhatsApp, X/Twitter: bundles of format, size target, max dimension and fps. The UI applies them to the form; they are editable defaults, not enforced limits. |
+| Size-targeted MP4 | `rate_mode="size"`, `video_target_kb` | libx264 only. `build_x264_size_commands()` derives the video bitrate from the target size and output duration (AAC 128k reserved) and returns two passes via the shared `_two_pass_commands()`. |
+| Scale | `max_dimension` | Downscale-only `scale` (even-snapped cap, `-2` on the other side). Never upscales. |
+| Speed / fps | `speed`, `fps` | `setpts=PTS/speed` then `fps`; audio gets an `atempo` chain (each stage 0.5-2.0). Speed forces an AAC re-encode even when audio is `copy`. `-t` moves before `-i` when speed is not 1. |
+| Rotate / flip | `rotate`, `flip_h`, `flip_v` | Applied **after** `crop` so crop coordinates stay in the displayed frame; output-only (the preview is not rotated). |
+| Multiple segments | `normalize_segments()`, `resolve_cut()`, `_concat_graph()` | Segments are clamped, sorted and merged; a segment list covering the whole clip collapses to none. Exports use `trim`/`atrim` + `concat` in a filtergraph and no `-ss`/`-t`. |
+| Audio only | `output_format="audio"`, `audio_format` (`mp3`, `m4a`, `opus`) | `-vn` with `libmp3lame` / `aac` / `libopus`; the suffix is forced from the format (`forced_output_suffix()`). |
+| Size estimate | `estimate_output_size_kb()`, `export_output_duration()` | Exact for size targets; a rough bitrate-based guess for CRF. Returned by the preview endpoint as `estimated_kb` / `estimate_kind`. |
+| Crop as percent | `crop_from_percent()` | Used by batch export to resolve a crop box against each file's own dimensions. |
+| Snapshot | `build_snapshot_command()` | Single cropped PNG frame (`-frames:v 1`), seeked before `-i`. |
+| Border detection | `build_cropdetect_command()`, `parse_cropdetect_output()` | `cropdetect` over three sample windows (15/50/80%); the last `crop=` per window is merged into a bounding box. |
+| Timeline images | `build_thumbnail_strip_command()`, `build_waveform_command()` | Thumbnail strip: one fast-seeked input per tile joined with `hstack`. Waveform: `showwavespic`, white on black (tinted in CSS with a luminance mask). |
+
+`FFmpegRunner` also owns the batch queue (`Batch`, `BatchItem`, `start_batch()`, `cancel_batch()`: sequential, one failure does not stop the rest), `build_artifact()` (shared, shielded task writing a temp file then atomic `replace()` for timeline images), `run_command()`, and `recent_jobs()` for the history panel. `ExportJob` snapshots carry `pass_index`, `pass_count`, `output_size`, `label` and `created_at`. `shutdown()` cancels batch tasks and artifact tasks before running jobs.
+
 ## Symbol & Function Inventory
 
 | Symbol | Module | Signature & Return Type | Detailed Behavior & Side Effects |
