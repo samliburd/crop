@@ -466,3 +466,97 @@ def test_api_measured_estimate(sample_video: Path, tmp_path: Path) -> None:
         target = client.post("/api/export/estimate", json={**base, "rate_mode": "size", "video_target_kb": 700}).json()
         assert (target["estimated_kb"], target["estimate_kind"]) == (700, "target")
         assert client.post("/api/export/estimate", json={**base, "rotate": 45}).status_code == 400
+
+
+def test_api_same_origin_csrf_guard(sample_video: Path) -> None:
+    app = create_app(initial_video=sample_video)
+    with TestClient(app) as client:
+        blocked_site = client.post(
+            "/api/videos/open-path",
+            json={"path": str(sample_video)},
+            headers={"Sec-Fetch-Site": "cross-site"},
+        )
+        assert blocked_site.status_code == 403
+
+        blocked_origin = client.post(
+            "/api/videos/open-path",
+            json={"path": str(sample_video)},
+            headers={"Origin": "https://evil.example", "Host": "127.0.0.1:8765"},
+        )
+        assert blocked_origin.status_code == 403
+
+        allowed = client.post(
+            "/api/videos/open-path",
+            json={"path": str(sample_video)},
+            headers={"Origin": "http://127.0.0.1:8765", "Host": "127.0.0.1:8765", "Sec-Fetch-Site": "same-origin"},
+        )
+        assert allowed.status_code == 200
+
+
+def test_api_multi_video_keyframes_silence_stream_copy_and_upload_snapshot(
+    sample_video: Path, tmp_path: Path
+) -> None:
+    import shutil
+    from crop.ffmpeg.runner import ExportJob
+
+    second = tmp_path / "second.mp4"
+    shutil.copy(sample_video, second)
+
+    app = create_app(initial_videos=[sample_video, second])
+    with TestClient(app) as client:
+        listed = client.get("/api/videos").json()
+        assert len(listed["videos"]) == 2
+        first_id = listed["videos"][0]["video_id"]
+        second_id = listed["videos"][1]["video_id"]
+        assert listed["current_video_id"] == first_id
+
+        switched = client.post(f"/api/videos/{second_id}/select")
+        assert switched.status_code == 200 and switched.json()["video"]["video_id"] == second_id
+
+        kfs = client.get(f"/api/videos/{first_id}/keyframes").json()["keyframes"]
+        assert isinstance(kfs, list) and len(kfs) >= 1 and kfs[0] == 0.0
+
+        sil = client.post(f"/api/videos/{first_id}/silencedetect", json={})
+        assert sil.status_code == 200 and isinstance(sil.json()["segments"], list)
+
+        # Real stream-copy trim export
+        copy_out = tmp_path / "copied.mp4"
+        started = client.post(
+            "/api/export",
+            json={
+                "video_id": first_id,
+                "crop": {"x": 0, "y": 0, "w": 640, "h": 360},
+                "trim": {"start": 0.0, "end": 1.0},
+                "stream_copy": True,
+                "output_path": str(copy_out),
+            },
+        )
+        assert started.status_code == 202, started.text
+        job_id = started.json()["job_id"]
+        events: list[dict] = []
+        with client.stream("GET", f"/api/export/{job_id}/progress") as sse:
+            for line in sse.iter_lines():
+                if line.startswith("data: "):
+                    events.append(json.loads(line[len("data: "):]))
+        assert events[-1]["status"] == "completed" and copy_out.is_file()
+
+        # Uploaded video snapshot stem should not include the internal UUID prefix.
+        with sample_video.open("rb") as fh:
+            up = client.post("/api/videos/upload", files={"file": ("clip_name.mp4", fh, "video/mp4")})
+        assert up.status_code == 200
+        up_id = up.json()["video"]["video_id"]
+        snap = client.post(f"/api/videos/{up_id}/snapshot", json={"t": 0.2})
+        assert snap.status_code == 200
+        snap_path = Path(snap.json()["output_path"])
+        try:
+            assert snap_path.name.startswith("clip_name_frame_")
+        finally:
+            snap_path.unlink(missing_ok=True)
+
+    # Verify ExportJob ETA calculation across passes.
+    job = ExportJob(
+        job_id="j1", video_id="v1", output_path=tmp_path / "o.mp4",
+        command="ffmpeg", target_duration=20.0, status="running",
+        out_time=10.0, speed="2.0x", pass_index=0, pass_count=2,
+    )
+    assert job.snapshot()["eta_seconds"] == 15.0  # (10s left pass 1 + 20s pass 2) / 2x

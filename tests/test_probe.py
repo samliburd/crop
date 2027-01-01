@@ -116,3 +116,15 @@ def test_parse_probe_json_raises_without_video_stream() -> None:
     payload = {"streams": [{"codec_type": "audio", "codec_name": "aac"}], "format": {}}
     with pytest.raises(ProbeError, match="No video stream"):
         parse_probe_json(payload, Path("/tmp/audio.m4a"))
+
+
+def test_parse_probe_subtitles_and_keyframes() -> None:
+    from crop.ffmpeg.probe import parse_keyframe_csv
+
+    payload = _sample_payload()
+    payload["streams"].append({"codec_type": "subtitle", "codec_name": "mov_text"})
+    meta = parse_probe_json(payload, Path("/tmp/subbed.mp4"))
+    assert meta.has_subtitles is True
+
+    csv_out = "0.000000,0.000000,K_\n0.033333,0.033333,__\n2.500000,2.500000,K_\nN/A,5.000000,K_\n"
+    assert parse_keyframe_csv(csv_out) == [0.0, 2.5, 5.0]

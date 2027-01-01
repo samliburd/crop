@@ -595,3 +595,98 @@ def test_extrapolate_size_corrects_keyframes_and_source_bitrate() -> None:
                       other_bytes=0, source_bytes=2_000_000)
     assert extrapolate_size_kb([gif], speed=1.0, out_duration=20.0, kept_seconds=20.0 * 10,
                                source_bytes=20_000_000, source_duration=20.0 * 10) > 0
+
+
+# --- stream copy, WebM CRF, loudnorm, subtitles, speedups, silence detect ---------------
+
+def test_stream_copy_trim_command_and_guards() -> None:
+    from crop.ffmpeg.command import build_export_commands, estimate_output_size_kb
+
+    full = dict(frame_width=1280, frame_height=720, duration=10.0, has_audio=True, crop=CropSpec(0, 0, 1280, 720))
+    argv = build_export_command(
+        Path("in.mp4"), Path("out.mp4"), **full, trim=TrimSpec(2.0, 6.0),
+        options=ExportOptions(stream_copy=True),
+    )
+    assert argv[argv.index("-c:v") + 1] == "copy"
+    assert argv[argv.index("-c:a") + 1] == "copy"
+    assert argv[argv.index("-avoid_negative_ts") + 1] == "make_zero"
+    assert "-profile:v" not in argv and "-vf" not in argv
+    assert argv.index("-ss") < argv.index("-i") < argv.index("-t")
+    assert len(build_export_commands(Path("in.mp4"), Path("out.mp4"), **full, options=ExportOptions(stream_copy=True, rate_mode="size"))) == 1
+    assert estimate_output_size_kb(ExportOptions(stream_copy=True), out_duration=4.0, crop_area_ratio=1.0, source_kbps=2000.0, has_audio=True) == (1000, "estimate")
+
+    # Rejects crops, transforms, segments, and non-video output.
+    with pytest.raises(ValueError, match="full-frame"):
+        build_export_command(Path("in.mp4"), Path("out.mp4"), **_BASE, options=ExportOptions(stream_copy=True))
+    with pytest.raises(ValueError, match="single trim"):
+        build_export_command(Path("in.mp4"), Path("out.mp4"), **full, segments=[TrimSpec(0, 2), TrimSpec(4, 6)], options=ExportOptions(stream_copy=True))
+    with pytest.raises(ValueError, match="Video"):
+        ExportOptions(output_format="gif", stream_copy=True)
+
+
+def test_webm_crf_and_vp9_speed_flags() -> None:
+    from crop.ffmpeg.command import build_export_commands, build_webm_commands, estimate_output_size_kb
+
+    passes = build_webm_commands(Path("in.mp4"), Path("out.webm"), **_BASE)
+    for argv in passes:
+        assert argv[argv.index("-deadline") + 1] == "good"
+        assert argv[argv.index("-cpu-used") + 1] == "2"
+
+    crf_opts = ExportOptions(output_format="webm", webm_rate_mode="crf", webm_crf=28)
+    cmds = build_export_commands(Path("in.mp4"), Path("out.webm"), **_BASE, options=crf_opts)
+    assert len(cmds) == 1
+    cmd = cmds[0]
+    assert cmd[cmd.index("-c:v") + 1] == "libvpx-vp9"
+    assert cmd[cmd.index("-crf") + 1] == "28" and cmd[cmd.index("-b:v") + 1] == "0"
+    assert cmd[cmd.index("-cpu-used") + 1] == "2"
+    est = estimate_output_size_kb(crf_opts, out_duration=10.0, crop_area_ratio=1.0, source_kbps=2000.0, has_audio=True)
+    assert est is not None and est[1] == "estimate" and est[0] > 0
+
+
+def test_loudnorm_and_subtitle_modes() -> None:
+    argv = _video(loudnorm=True, audio_mode="copy")
+    assert "loudnorm=I=-16:TP=-1.5:LRA=11" in argv[argv.index("-af") + 1]
+    assert argv[argv.index("-c:a") + 1] == "aac"  # loudnorm forces audio re-encode
+
+    copied = _video(subtitle_mode="copy")
+    assert "-sn" not in copied and copied[copied.index("-c:s") + 1] == "mov_text"
+
+    burned = _video(subtitle_mode="burn")
+    vf = burned[burned.index("-vf") + 1]
+    assert vf.startswith("subtitles='in.mp4',crop=640:360:0:0")
+
+    with pytest.raises(ValueError, match="multiple segments"):
+        build_export_command(
+            Path("in.mp4"), Path("out.mp4"), **_BASE,
+            segments=[TrimSpec(0, 2), TrimSpec(4, 6)],
+            options=ExportOptions(subtitle_mode="copy"),
+        )
+
+
+def test_speedups_and_silencedetect() -> None:
+    from crop.ffmpeg.command import (
+        build_cropdetect_command,
+        build_silencedetect_command,
+        build_thumbnail_strip_command,
+        build_waveform_command,
+        parse_silencedetect_output,
+    )
+
+    thumbs = build_thumbnail_strip_command(Path("in.mp4"), Path("t.jpg"), duration=30.0, tiles=8)
+    assert thumbs.count("-noaccurate_seek") == 8
+    wave = build_waveform_command(Path("in.mp4"), Path("w.png"))
+    assert "aresample=8000" in wave[wave.index("-filter_complex") + 1]
+    detect = build_cropdetect_command(Path("in.mp4"), start=5.0)
+    assert detect.index("-noaccurate_seek") < detect.index("-ss") < detect.index("-i")
+
+    scmd = build_silencedetect_command(Path("in.mp4"), noise_db=-32, min_duration=0.6)
+    assert "silencedetect=noise=-32dB:d=0.6" in scmd[scmd.index("-af") + 1]
+    stderr = (
+        "[silencedetect @ 0x1] silence_start: 0.0\n"
+        "[silencedetect @ 0x1] silence_end: 2.0 | silence_duration: 2.0\n"
+        "[silencedetect @ 0x1] silence_start: 5.0\n"
+        "[silencedetect @ 0x1] silence_end: 7.0 | silence_duration: 2.0\n"
+    )
+    kept = parse_silencedetect_output(stderr, duration=10.0, pad=0.1)
+    assert kept == [TrimSpec(1.9, 5.1), TrimSpec(6.9, 10.0)]
+    assert parse_silencedetect_output("no silence here", duration=10.0) == []

@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 import tempfile
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Literal
 
@@ -23,27 +23,35 @@ def sanitize_filename(name: str) -> str:
     return cleaned or "video.mp4"
 
 
-def suggest_output_path(directory: Path, stem: str, ext: str = ".mp4", *, cropped: bool = False) -> Path:
+def suggest_output_path(
+    directory: Path,
+    stem: str,
+    ext: str = ".mp4",
+    *,
+    cropped: bool = False,
+    reserved: set[Path] | None = None,
+) -> Path:
     """Choose a non-colliding output path inside `directory`.
 
     Cropped exports use `<stem>_cropped<ext>`, `<stem>_cropped_2<ext>`, ...; uncropped ones
     (trim, format or size changes only) use `<stem>_1<ext>`, `<stem>_2<ext>`, ...
     """
+    taken = reserved or set()
     safe_stem = stem or "video"
     if cropped:
         candidate = directory / f"{safe_stem}_cropped{ext}"
-        if not candidate.exists():
+        if not candidate.exists() and candidate not in taken:
             return candidate
         index = 2
         while True:
             numbered = directory / f"{safe_stem}_cropped_{index}{ext}"
-            if not numbered.exists():
+            if not numbered.exists() and numbered not in taken:
                 return numbered
             index += 1
     index = 1
     while True:
         numbered = directory / f"{safe_stem}_{index}{ext}"
-        if not numbered.exists():
+        if not numbered.exists() and numbered not in taken:
             return numbered
         index += 1
 
@@ -106,9 +114,10 @@ class VideoRegistry:
         target_dir = downloads_dir if downloads_dir.is_dir() else Path.cwd()
         stem = Path(original_filename).stem or "video"
         default_out = suggest_output_path(target_dir, stem, ".mp4")
+        clean_meta = replace(metadata, filename=Path(original_filename).name or metadata.filename)
         entry = VideoEntry(
             video_id=video_id,
-            metadata=metadata,
+            metadata=clean_meta,
             source_kind="upload",
             default_output_path=default_out,
         )
@@ -125,6 +134,17 @@ class VideoRegistry:
         if self.current_video_id is None:
             return None
         return self.entries.get(self.current_video_id)
+
+    def select(self, video_id: str) -> VideoEntry | None:
+        """Make an existing session video the current active one."""
+        entry = self.entries.get(video_id)
+        if entry is not None:
+            self.current_video_id = video_id
+        return entry
+
+    def list_entries(self) -> list[VideoEntry]:
+        """Return all registered session videos in insertion order."""
+        return list(self.entries.values())
 
     def cleanup(self) -> None:
         """Remove temporary uploaded files and generated proxies."""

@@ -50,9 +50,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "video",
-        nargs="?",
+        nargs="*",
         type=Path,
-        help="Optional path to a local video file to open immediately.",
+        help="Optional path(s) to local video file(s) to open immediately.",
     )
     parser.add_argument(
         "--host",
@@ -85,15 +85,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
         return 1
 
-    initial_video: Path | None = None
-    if args.video is not None:
-        candidate = args.video.expanduser().resolve()
+    initial_videos: list[Path] = []
+    for raw_video in args.video or []:
+        candidate = raw_video.expanduser().resolve()
         try:
             probe_video(candidate)
         except ProbeError as exc:
             print(f"Error: {exc}", file=sys.stderr)
             return 1
-        initial_video = candidate
+        initial_videos.append(candidate)
 
     port = _find_open_port(args.host, args.port)
     url = f"http://{args.host}:{port}"
@@ -106,6 +106,6 @@ def main(argv: Sequence[str] | None = None) -> int:
             daemon=True,
         ).start()
 
-    app = create_app(initial_video=initial_video)
+    app = create_app(initial_videos=initial_videos)
     uvicorn.run(app, host=args.host, port=port, log_level="warning")
     return 0

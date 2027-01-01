@@ -205,6 +205,27 @@ button {
   flex: 0 0 auto;
 }
 
+.clip-switcher {
+  height: 40px;
+  max-width: 220px;
+  padding: 0 var(--space-3);
+  border: 1px solid var(--md-sys-color-outline);
+  border-radius: var(--md-sys-shape-corner-full);
+  background: var(--md-sys-color-surface-container-high);
+  color: var(--md-sys-color-on-surface);
+  font-family: var(--md-ref-typeface-plain);
+  font-size: var(--md-sys-typescale-label-large-size);
+  line-height: var(--md-sys-typescale-label-large-line-height);
+  font-weight: var(--md-sys-typescale-label-large-weight);
+  cursor: pointer;
+  flex: 0 1 auto;
+}
+
+.clip-switcher:focus-visible {
+  outline: 2px solid var(--md-sys-color-primary);
+  outline-offset: 2px;
+}
+
 .topbar-info {
   flex: 0 0 auto;
 }
@@ -428,6 +449,34 @@ button {
   pointer-events: none;
 }
 
+.orient-preview-pill {
+  position: absolute;
+  top: var(--space-3);
+  right: var(--space-3);
+  padding: var(--space-1) var(--space-2);
+  border-radius: var(--md-sys-shape-corner-small);
+  /* Sits on top of the video, matching .crop-pill dark glass styling. */
+  background: rgba(18, 19, 22, 0.88);
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  color: #e4e1e9;
+  font-family: var(--md-ref-typeface-plain);
+  font-size: var(--md-sys-typescale-label-medium-size);
+  line-height: var(--md-sys-typescale-label-medium-line-height);
+  font-weight: var(--md-sys-typescale-label-medium-weight);
+  cursor: pointer;
+}
+
+.orient-preview-pill[aria-pressed="true"] {
+  background: var(--md-sys-color-primary-container);
+  border-color: var(--md-sys-color-primary);
+  color: var(--md-sys-color-on-primary-container);
+}
+
+.orient-preview-pill:focus-visible {
+  outline: 2px solid var(--md-sys-color-primary);
+  outline-offset: 2px;
+}
+
 .proxy-banner {
   position: absolute;
   bottom: var(--space-3);
@@ -471,12 +520,16 @@ button {
 .transport-cluster {
   display: inline-flex;
   align-items: center;
+  flex-wrap: nowrap;
+  flex-shrink: 0;
   gap: var(--space-2);
 }
 
 .seek-group {
   display: inline-flex;
   align-items: center;
+  flex-wrap: nowrap;
+  flex-shrink: 0;
   gap: 2px;
 }
 
@@ -580,10 +633,114 @@ button {
   cursor: pointer;
 }
 
+.audio-control {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  height: 40px;
+  padding: 0 var(--space-2) 0 0;
+  border: 1px solid var(--md-sys-color-outline);
+  border-radius: var(--md-sys-shape-corner-full);
+  background: transparent;
+}
+
+.mute-btn {
+  flex: 0 0 auto;
+  color: var(--md-sys-color-on-surface);
+}
+
+.mute-btn .icon-vol-off,
+.mute-btn.is-muted .icon-vol-on {
+  display: none;
+}
+
+.mute-btn.is-muted .icon-vol-off {
+  display: block;
+}
+
+.volume-slider {
+  width: 104px;
+  min-width: 104px;
+}
+
+.timeline-zoom {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  height: 40px;
+  border: 1px solid var(--md-sys-color-outline);
+  border-radius: var(--md-sys-shape-corner-full);
+  overflow: hidden;
+  background: transparent;
+}
+
+.zoom-btn,
+.zoom-readout {
+  border: 0;
+  background: transparent;
+  height: 100%;
+  font-family: var(--md-ref-typeface-plain);
+  font-size: var(--md-sys-typescale-label-large-size);
+  line-height: var(--md-sys-typescale-label-large-line-height);
+  font-weight: var(--md-sys-typescale-label-large-weight);
+  letter-spacing: var(--md-sys-typescale-label-large-tracking);
+  cursor: pointer;
+  transition: background-color 0.12s ease;
+}
+
+.zoom-btn {
+  min-width: 36px;
+  padding: 0 var(--space-2);
+  color: var(--md-sys-color-primary);
+}
+
+.zoom-readout {
+  min-width: 4.5ch;
+  padding: 0 var(--space-2);
+  text-align: center;
+  font-family: var(--font-mono);
+  font-size: var(--md-sys-typescale-label-medium-size);
+  line-height: var(--md-sys-typescale-label-medium-line-height);
+  color: var(--md-sys-color-on-surface);
+  border-left: 1px solid var(--md-sys-color-outline-variant);
+  border-right: 1px solid var(--md-sys-color-outline-variant);
+}
+
+.zoom-btn:hover:not(:disabled),
+.zoom-readout:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--md-sys-color-primary) 8%, transparent);
+}
+
+.zoom-btn:active:not(:disabled),
+.zoom-readout:active:not(:disabled) {
+  background: color-mix(in srgb, var(--md-sys-color-primary) 12%, transparent);
+}
+
+.zoom-btn:focus-visible,
+.zoom-readout:focus-visible {
+  outline: 2px solid var(--md-sys-color-primary);
+  outline-offset: -2px;
+}
+
+.zoom-btn:disabled,
+.zoom-readout:disabled {
+  color: var(--md-sys-color-on-surface);
+  opacity: 0.38;
+  cursor: default;
+}
+
+.timeline-scroll {
+  overflow-x: auto;
+  overflow-y: visible;
+  padding: var(--space-5) var(--space-3) var(--space-1);
+  margin: calc(-1 * var(--space-5)) 0 0;
+}
+
 .timeline-track {
   position: relative;
   height: 64px;
-  margin: 0 var(--space-3);
+  width: calc(100% * var(--timeline-zoom, 1));
+  min-width: 100%;
   border-radius: var(--md-sys-shape-corner-small);
   background: var(--md-sys-color-surface-container-lowest);
   border: 1px solid var(--md-sys-color-outline-variant);
@@ -649,6 +806,34 @@ button {
   width: 1px;
   background: color-mix(in srgb, var(--md-sys-color-on-surface) 35%, transparent);
   pointer-events: none;
+  z-index: 4;
+}
+
+.hover-time {
+  position: absolute;
+  bottom: calc(100% + var(--space-1));
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 2px var(--space-1);
+  border-radius: var(--md-sys-shape-corner-extra-small);
+  background: var(--md-sys-color-surface-container-highest);
+  border: 1px solid var(--md-sys-color-outline-variant);
+  color: var(--md-sys-color-on-surface);
+  font-family: var(--font-mono);
+  font-size: var(--md-sys-typescale-label-medium-size);
+  line-height: var(--md-sys-typescale-label-medium-line-height);
+  white-space: nowrap;
+}
+
+.hover-guide.is-near-left .hover-time {
+  left: 0;
+  transform: none;
+}
+
+.hover-guide.is-near-right .hover-time {
+  left: auto;
+  right: 0;
+  transform: none;
 }
 
 .playhead-marker {
@@ -969,6 +1154,7 @@ details:not([open]) > .section-header .chevron-open {
     display: contents;
   }
 
+  .clip-switcher,
   .topbar-batch,
   .topbar-info,
   .topbar-settings {
@@ -987,7 +1173,9 @@ details:not([open]) > .section-header .chevron-open {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .copy-tip {
+  .copy-tip,
+  .zoom-btn,
+  .zoom-readout {
     transition: none;
   }
 }

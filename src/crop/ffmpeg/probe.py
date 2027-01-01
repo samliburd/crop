@@ -46,6 +46,7 @@ class VideoMetadata:
     hdr: bool = False
     color_transfer: str = ""
     color_primaries: str = ""
+    has_subtitles: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize metadata to a JSON-safe dictionary for API responses."""
@@ -68,6 +69,7 @@ class VideoMetadata:
             "hdr": self.hdr,
             "color_transfer": self.color_transfer,
             "color_primaries": self.color_primaries,
+            "has_subtitles": self.has_subtitles,
         }
 
 
@@ -184,6 +186,7 @@ def parse_probe_json(payload: dict[str, Any], path: Path) -> VideoMetadata:
     audio_stream = next((s for s in streams if s.get("codec_type") == "audio"), None)
     has_audio = audio_stream is not None
     audio_codec = str(audio_stream.get("codec_name")) if audio_stream and audio_stream.get("codec_name") else None
+    has_subtitles = any(s.get("codec_type") == "subtitle" for s in streams)
 
     video_codec = str(video_stream.get("codec_name") or "unknown")
     pix_fmt = str(video_stream.get("pix_fmt") or "unknown")
@@ -220,6 +223,7 @@ def parse_probe_json(payload: dict[str, Any], path: Path) -> VideoMetadata:
         hdr=is_hdr_stream(video_stream),
         color_transfer=str(video_stream.get("color_transfer") or ""),
         color_primaries=str(video_stream.get("color_primaries") or ""),
+        has_subtitles=has_subtitles,
     )
 
 
@@ -622,3 +626,46 @@ async def async_packet_stats(path: Path, *, start: float | None = None, length: 
         return parse_packet_stats(json.loads(stdout_bytes.decode("utf-8")))
     except json.JSONDecodeError as exc:
         raise ProbeError(f"Invalid ffprobe JSON output for '{path.name}': {exc}") from exc
+
+
+def keyframe_probe_args(path: Path) -> list[str]:
+    """ffprobe argv listing container packet timestamps and flags for the first video stream."""
+    return [
+        "ffprobe", "-v", "error",
+        "-select_streams", "v:0",
+        "-show_entries", "packet=pts_time,dts_time,flags",
+        "-of", "csv=p=0",
+        str(path),
+    ]
+
+
+def parse_keyframe_csv(stdout: str) -> list[float]:
+    """Extract sorted, deduplicated keyframe timestamps (seconds) from ffprobe CSV packet output."""
+    times: list[float] = []
+    for line in stdout.splitlines():
+        parts = line.strip().split(",")
+        if len(parts) < 3 or "K" not in parts[2]:
+            continue
+        raw = parts[0] if parts[0] not in ("", "N/A") else parts[1]
+        try:
+            t = float(raw)
+        except ValueError:
+            continue
+        if t >= 0.0 and (not times or t - times[-1] > 1e-4):
+            times.append(round(t, 3))
+    times.sort()
+    return times
+
+
+async def async_probe_keyframes(path: Path) -> list[float]:
+    """Probe keyframe timestamps from container packets (no video decoding)."""
+    proc = await asyncio.create_subprocess_exec(
+        *keyframe_probe_args(path),
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    stdout_bytes, stderr_bytes = await proc.communicate()
+    if proc.returncode != 0:
+        detail = stderr_bytes.decode(errors="replace").strip() or f"ffprobe exited with code {proc.returncode}"
+        raise ProbeError(f"Failed to read keyframes of '{path.name}': {detail}")
+    return parse_keyframe_csv(stdout_bytes.decode("utf-8", errors="replace"))

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
+import re
 import shutil
 import time
 import uuid
@@ -39,6 +41,20 @@ class ExportJob:
     process: asyncio.subprocess.Process | None = field(default=None, repr=False)
     _subscribers: set[asyncio.Queue[dict[str, Any]]] = field(default_factory=set, repr=False)
 
+    def _eta_seconds(self) -> float | None:
+        if self.status != "running":
+            return None
+        match = re.match(r"^\s*([0-9]+(?:\.[0-9]+)?)x", self.speed or "")
+        if not match:
+            return None
+        rate = float(match.group(1))
+        if rate <= 0.0:
+            return None
+        remaining_this_pass = max(0.0, self.target_duration - self.out_time)
+        remaining_passes = max(0, self.pass_count - 1 - self.pass_index)
+        remaining_total = remaining_this_pass + remaining_passes * self.target_duration
+        return round(remaining_total / rate, 1)
+
     def snapshot(self) -> dict[str, Any]:
         """Return a JSON-serializable snapshot of the job's current state."""
         return {
@@ -50,6 +66,7 @@ class ExportJob:
             "progress": round(self.progress, 2),
             "fps": round(self.fps, 2),
             "speed": self.speed,
+            "eta_seconds": self._eta_seconds(),
             "out_time": round(self.out_time, 3),
             "target_duration": round(self.target_duration, 3),
             "error": self.error,
@@ -111,25 +128,45 @@ class Batch:
         }
 
 
-def detect_available_encoders() -> list[str]:
-    """Check which supported H.264/HEVC encoders exist in the local ffmpeg binary."""
-    if shutil.which("ffmpeg") is None:
-        return []
+@functools.lru_cache(maxsize=1)
+def _cached_encoders(ffmpeg_path: str) -> tuple[str, ...]:
     import subprocess
 
     proc = subprocess.run(
-        ["ffmpeg", "-hide_banner", "-encoders"],
+        [ffmpeg_path, "-hide_banner", "-encoders"],
         capture_output=True,
         text=True,
         check=False,
     )
     if proc.returncode != 0:
-        return ["libx264"]
+        return ("libx264",)
 
     output = proc.stdout
-    candidates = ["libx264", "h264_videotoolbox", "hevc_videotoolbox"]
-    available = [enc for enc in candidates if enc in output]
-    return available or ["libx264"]
+    candidates = ("libx264", "h264_videotoolbox", "hevc_videotoolbox")
+    available = tuple(enc for enc in candidates if re.search(rf"\b{re.escape(enc)}\b", output))
+    return available or ("libx264",)
+
+
+def detect_available_encoders() -> list[str]:
+    """Check which supported H.264/HEVC encoders exist in the local ffmpeg binary."""
+    ffmpeg_path = shutil.which("ffmpeg")
+    if ffmpeg_path is None:
+        return []
+    return list(_cached_encoders(ffmpeg_path))
+
+
+async def _terminate_process(proc: asyncio.subprocess.Process) -> None:
+    if proc.returncode is not None:
+        return
+    with contextlib.suppress(ProcessLookupError):
+        proc.terminate()
+    try:
+        await asyncio.wait_for(proc.wait(), timeout=3.0)
+    except asyncio.TimeoutError:
+        with contextlib.suppress(ProcessLookupError):
+            proc.kill()
+        with contextlib.suppress(Exception):
+            await proc.wait()
 
 
 class FFmpegRunner:
@@ -143,17 +180,23 @@ class FFmpegRunner:
         self.proxy_tasks: dict[str, asyncio.Task[Path]] = {}
         self.proxy_errors: dict[str, str] = {}
         self.artifact_tasks: dict[str, asyncio.Task[Path]] = {}
+        self.keyframe_cache: dict[str, list[float]] = {}
         self.batches: dict[str, Batch] = {}
+        self._export_tasks: set[asyncio.Task[None]] = set()
 
     async def run_command(self, argv: list[str]) -> tuple[int, bytes, bytes]:
-        """Run one short ffmpeg command to completion; return (exit code, stdout, stderr)."""
+        """Run one short ffmpeg command to completion; terminate child on cancellation."""
         proc = await asyncio.create_subprocess_exec(
             *argv,
             stdin=asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         )
-        stdout_bytes, stderr_bytes = await proc.communicate()
+        try:
+            stdout_bytes, stderr_bytes = await proc.communicate()
+        except asyncio.CancelledError:
+            await _terminate_process(proc)
+            raise
         return proc.returncode if proc.returncode is not None else -1, stdout_bytes, stderr_bytes
 
     async def build_artifact(self, key: str, target: Path, make_argv: Callable[[Path], list[str]]) -> Path:
@@ -173,7 +216,12 @@ class FFmpegRunner:
 
     async def _build_artifact(self, target: Path, make_argv: Callable[[Path], list[str]]) -> Path:
         temp = target.with_name(f"{target.stem}.tmp{target.suffix}")
-        code, _out, err = await self.run_command(make_argv(temp))
+        try:
+            code, _out, err = await self.run_command(make_argv(temp))
+        except asyncio.CancelledError:
+            with contextlib.suppress(OSError):
+                temp.unlink()
+            raise
         if code != 0 or not temp.is_file():
             with contextlib.suppress(OSError):
                 temp.unlink()
@@ -211,13 +259,8 @@ class FFmpegRunner:
             "3",
             "pipe:1",
         ]
-        proc = await asyncio.create_subprocess_exec(
-            *cmd,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-        )
-        stdout_bytes, stderr_bytes = await proc.communicate()
-        if proc.returncode != 0 or not stdout_bytes:
+        code, stdout_bytes, stderr_bytes = await self.run_command(cmd)
+        if code != 0 or not stdout_bytes:
             # Fallback: retry from start of stream if seek overshot duration
             if clamped_ts > 0.0:
                 return await self.extract_frame(source, 0.0, max_width=max_width)
@@ -282,13 +325,13 @@ class FFmpegRunner:
             "+faststart",
             str(temp_target),
         ]
-        proc = await asyncio.create_subprocess_exec(
-            *cmd,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-        )
-        _, stderr_bytes = await proc.communicate()
-        if proc.returncode != 0 or not temp_target.is_file():
+        try:
+            code, _, stderr_bytes = await self.run_command(cmd)
+        except asyncio.CancelledError:
+            with contextlib.suppress(OSError):
+                temp_target.unlink()
+            raise
+        if code != 0 or not temp_target.is_file():
             with contextlib.suppress(OSError):
                 temp_target.unlink()
             err = stderr_bytes.decode(errors="replace").strip() or "Proxy generation failed"
@@ -337,7 +380,9 @@ class FFmpegRunner:
         """
         output_path.parent.mkdir(parents=True, exist_ok=True)
         job = self.register_job(video_id, output_path, argvs, target_duration, label=label)
-        asyncio.create_task(self._run_export_job(job, argvs, passlog_prefix))
+        task = asyncio.create_task(self._run_export_job(job, argvs, passlog_prefix))
+        self._export_tasks.add(task)
+        task.add_done_callback(self._export_tasks.discard)
         return job
 
     def start_batch(self, items: list[BatchItem]) -> Batch:
@@ -512,13 +557,21 @@ class FFmpegRunner:
             job.unsubscribe(queue)
 
     async def shutdown(self) -> None:
-        """Cancel all running background proxy and export tasks on server shutdown."""
+        """Cancel all running background proxy, artifact, batch, and export tasks on shutdown."""
+        pending: list[asyncio.Task[Any]] = []
         for batch in self.batches.values():
             if batch.task is not None and not batch.task.done():
                 batch.task.cancel()
+                pending.append(batch.task)
         for task in [*self.proxy_tasks.values(), *self.artifact_tasks.values()]:
             if not task.done():
                 task.cancel()
+                pending.append(task)
         for job_id, job in list(self.jobs.items()):
             if job.status in {"queued", "running"}:
                 await self.cancel_export(job_id)
+        for task in list(self._export_tasks):
+            if not task.done():
+                pending.append(task)
+        if pending:
+            await asyncio.gather(*pending, return_exceptions=True)

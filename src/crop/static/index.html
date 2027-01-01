@@ -55,6 +55,8 @@
         </form>
       </div>
 
+      <select id="select-video" class="clip-switcher" aria-label="Switch opened video" title="Switch between videos opened in this session" hidden></select>
+
       <md-text-button id="btn-batch" class="topbar-batch" type="button" title="Export several files with the current settings">
         Batch…
       </md-text-button>
@@ -152,6 +154,7 @@
             </svg>
 
             <div id="crop-pill" class="crop-pill" aria-hidden="true">0 × 0</div>
+            <button type="button" id="btn-preview-orient" class="orient-preview-pill" hidden aria-pressed="false" title="Temporarily preview how the rotated or flipped output will look">Preview orientation</button>
             <div id="proxy-banner" class="proxy-banner md-typescale-body-small" hidden aria-live="polite"></div>
           </div>
         </div>
@@ -184,6 +187,14 @@
               Save frame
             </md-outlined-button>
 
+            <div class="audio-control" role="group" aria-label="Preview audio">
+              <md-icon-button id="btn-mute" class="mute-btn" type="button" aria-label="Mute preview" aria-pressed="false" title="Mute / unmute preview (M)" disabled>
+                <svg class="icon-vol-on" viewBox="0 0 24 24" width="20" height="20" fill="currentColor" aria-hidden="true"><path d="M3 9v6h4l5 5V4L7 9H3zm13.5 3c0-1.77-1.02-3.29-2.5-4.03v8.05c1.48-.73 2.5-2.25 2.5-4.02zM14 3.23v2.06c2.89.86 5 3.54 5 6.71s-2.11 5.85-5 6.71v2.06c4.01-.91 7-4.49 7-8.77s-2.99-7.86-7-8.77z"/></svg>
+                <svg class="icon-vol-off" viewBox="0 0 24 24" width="20" height="20" fill="currentColor" aria-hidden="true"><path d="M16.5 12c0-1.77-1.02-3.29-2.5-4.03v2.21l2.45 2.45c.03-.2.05-.41.05-.63zm2.5 0c0 .94-.2 1.82-.54 2.64l1.51 1.51C20.63 14.91 21 13.5 21 12c0-4.28-2.99-7.86-7-8.77v2.06c2.89.86 5 3.54 5 6.71zM4.27 3L3 4.27 7.73 9H3v6h4l5 5v-6.73l4.25 4.25c-.67.52-1.42.93-2.25 1.18v2.06c1.38-.31 2.63-.95 3.69-1.81L19.73 21 21 19.73l-9-9L4.27 3zM12 4L9.91 6.09 12 8.18V4z"/></svg>
+              </md-icon-button>
+              <md-slider id="input-volume" class="volume-slider" min="0" max="100" step="5" value="100" aria-label="Preview volume" title="Preview volume" disabled></md-slider>
+            </div>
+
             <div class="time-readout" aria-label="Current playback time">
               <span id="time-current">00:00.000</span>
               <span class="time-sep">/</span>
@@ -203,9 +214,15 @@
                 <md-checkbox id="chk-loop-trim" title="Loop playback inside the trim range" touch-target="wrapper" checked disabled></md-checkbox>
                 <span>Loop Trim</span>
               </label>
+              <div class="timeline-zoom" role="group" aria-label="Timeline zoom">
+                <button type="button" id="btn-zoom-out" class="zoom-btn" title="Zoom out timeline" aria-label="Zoom out timeline" disabled>−</button>
+                <button type="button" id="btn-zoom-reset" class="zoom-readout tabular" title="Reset timeline zoom to 1×" disabled>1×</button>
+                <button type="button" id="btn-zoom-in" class="zoom-btn" title="Zoom in timeline (or Alt/Ctrl + scroll on timeline)" aria-label="Zoom in timeline" disabled>+</button>
+              </div>
             </div>
           </div>
 
+          <div id="timeline-scroll" class="timeline-scroll">
           <div id="timeline-track" class="timeline-track is-disabled" role="group" aria-label="Video timeline and trim range">
             <div class="timeline-rail"></div>
             <div id="timeline-thumbs" class="timeline-thumbs" aria-hidden="true"></div>
@@ -214,7 +231,9 @@
             <div id="trim-dim-right" class="trim-dim trim-dim-right"></div>
             <div id="segment-layer" class="segment-layer" aria-hidden="true"></div>
             <div id="trim-active-span" class="trim-active-span"></div>
-            <div id="hover-guide" class="hover-guide" hidden></div>
+            <div id="hover-guide" class="hover-guide" hidden>
+              <span id="hover-time" class="hover-time tabular" aria-hidden="true">00:00.000</span>
+            </div>
             <div id="playhead-marker" class="playhead-marker">
               <span class="playhead-cap" aria-hidden="true"></span>
             </div>
@@ -242,6 +261,7 @@
             >
               <span class="trim-handle-grip" aria-hidden="true"></span>
             </button>
+          </div>
           </div>
         </footer>
       </section>
@@ -307,6 +327,7 @@
             <div class="action-row">
               <md-outlined-button id="btn-add-segment" type="button" title="Keep the current trim range as a segment" disabled>Add segment</md-outlined-button>
               <md-outlined-button id="btn-cut-out" type="button" title="Remove the current trim range and keep everything else" disabled>Cut out</md-outlined-button>
+              <md-outlined-button id="btn-remove-silence" type="button" title="Detect quiet stretches and keep only the non-silent segments" disabled>Remove silence</md-outlined-button>
               <md-text-button id="btn-clear-segments" title="Remove all kept segments and go back to a single trim range" type="button" disabled>Clear</md-text-button>
             </div>
             <p id="segment-summary" class="segment-summary md-typescale-body-small" hidden></p>
@@ -352,7 +373,24 @@
               </md-outlined-select>
 
               <div id="webm-options" class="form-stack" hidden>
-                <md-outlined-text-field id="input-webm-size" label="Target size (MB)" title="Two-pass VP9 picks the bitrate to land near this size. Audio is re-encoded as Opus 64k." type="number" step="any" value="4"></md-outlined-text-field>
+                <md-outlined-select id="select-webm-rate-mode" title="Two-pass target file size, or single-pass constant quality (CRF)" label="Rate control" value="size">
+                  <md-select-option value="size" selected>
+                    <div slot="headline">Target file size (two-pass)</div>
+                  </md-select-option>
+                  <md-select-option value="crf">
+                    <div slot="headline">Constant quality (CRF)</div>
+                  </md-select-option>
+                </md-outlined-select>
+                <div id="webm-size-field" class="form-stack">
+                  <md-outlined-text-field id="input-webm-size" label="Target size (MB)" title="Two-pass VP9 picks the bitrate to land near this size. Audio is re-encoded as Opus 64k." type="number" step="any" value="4"></md-outlined-text-field>
+                </div>
+                <div id="webm-crf-field" class="field" hidden>
+                  <div class="field-label-row">
+                    <label for="input-webm-crf">Quality (CRF)</label>
+                    <span id="webm-crf-value" class="tabular">30</span>
+                  </div>
+                  <md-slider id="input-webm-crf" title="VP9 CRF: lower is better quality and a bigger file" min="15" max="45" step="1" value="30" labeled></md-slider>
+                </div>
               </div>
 
               <div id="gif-options" class="form-stack" hidden>
@@ -389,10 +427,25 @@
               </div>
 
               <div id="video-options" class="form-stack">
+                <label id="stream-copy-row" class="checkbox-row" title="Copy the video stream without re-encoding (instant, lossless; cuts snap to keyframes and requires no crop, transform, or multiple segments)">
+                  <md-checkbox id="chk-stream-copy" touch-target="wrapper"></md-checkbox>
+                  <span>Lossless trim (stream copy)</span>
+                </label>
+
+                <div id="video-encode-fields" class="form-stack">
                 <md-outlined-select id="select-encoder" title="Software H.264 is best quality per size; VideoToolbox is faster but larger" label="Encoder" value="libx264">
                   <md-select-option value="libx264" selected>
                     <div slot="headline">Software H.264 (libx264)</div>
                   </md-select-option>
+                </md-outlined-select>
+
+                <md-outlined-select id="select-x264-preset" title="Encoding speed vs compression efficiency for libx264" label="Speed preset" value="medium">
+                  <md-select-option value="ultrafast"><div slot="headline">Ultrafast (largest file)</div></md-select-option>
+                  <md-select-option value="veryfast"><div slot="headline">Very fast</div></md-select-option>
+                  <md-select-option value="fast"><div slot="headline">Fast</div></md-select-option>
+                  <md-select-option value="medium" selected><div slot="headline">Medium (balanced)</div></md-select-option>
+                  <md-select-option value="slow"><div slot="headline">Slow (smaller file)</div></md-select-option>
+                  <md-select-option value="veryslow"><div slot="headline">Very slow (smallest)</div></md-select-option>
                 </md-outlined-select>
 
                 <md-outlined-select id="select-rate-mode" title="Constant quality, or two-pass encoding aimed at a target file size" label="Rate control" value="crf">
@@ -414,6 +467,7 @@
 
                 <div id="size-field" class="form-stack" hidden>
                   <md-outlined-text-field id="input-video-size" label="Target size (MB)" title="Two-pass H.264. Audio is re-encoded as AAC 128k. Simple footage may land well under the target." type="number" step="any" value="8"></md-outlined-text-field>
+                </div>
                 </div>
 
                 <md-outlined-select id="select-audio" title="Copy the original audio, re-encode it as AAC, or remove it" label="Audio" value="copy">
@@ -473,7 +527,17 @@
                   <md-checkbox id="chk-tonemap" touch-target="wrapper" checked></md-checkbox>
                   <span>Tone-map HDR to SDR</span>
                 </label>
+                <md-outlined-select id="select-subtitles" title="Subtitle stream detected: choose whether to strip, keep soft subtitles, or burn them into the picture" label="Subtitles" value="strip" hidden>
+                  <md-select-option value="strip" selected><div slot="headline">Strip subtitles</div></md-select-option>
+                  <md-select-option value="copy"><div slot="headline">Keep soft subtitles</div></md-select-option>
+                  <md-select-option value="burn"><div slot="headline">Burn into video</div></md-select-option>
+                </md-outlined-select>
               </div>
+
+              <label id="loudnorm-row" class="checkbox-row" title="Normalize audio loudness to web-standard −16 LUFS (EBU R128)">
+                <md-checkbox id="chk-loudnorm" touch-target="wrapper"></md-checkbox>
+                <span>Normalize loudness</span>
+              </label>
 
               <md-outlined-text-field
                 id="input-output" title="Where the exported file is written"
@@ -664,9 +728,12 @@
         <tbody>
           <tr><th scope="row"><kbd>Space</kbd></th><td>Play / pause</td></tr>
           <tr><th scope="row"><kbd>←</kbd> / <kbd>→</kbd></th><td>Seek back / forward (<span id="shortcut-seek-step">5</span> s; changeable in Settings)</td></tr>
+          <tr><th scope="row"><kbd>Shift</kbd> <kbd>←</kbd> / <kbd>→</kbd></th><td>Jump to previous / next keyframe</td></tr>
+          <tr><th scope="row"><kbd>M</kbd></th><td>Mute / unmute preview audio</td></tr>
           <tr><th scope="row"><kbd>I</kbd> / <kbd>O</kbd></th><td>Set trim start / end at the playhead</td></tr>
           <tr><th scope="row"><kbd>,</kbd> / <kbd>.</kbd></th><td>Step one frame back / forward</td></tr>
           <tr><th scope="row"><kbd>S</kbd></th><td>Save the current frame (cropped) as a PNG</td></tr>
+          <tr><th scope="row"><kbd>⌘</kbd>/<kbd>Ctrl</kbd>+<kbd>Z</kbd></th><td>Undo crop, trim, or segment change (<kbd>Shift</kbd> to redo)</td></tr>
           <tr><th scope="row"><kbd>←</kbd><kbd>↑</kbd><kbd>→</kbd><kbd>↓</kbd></th><td>Nudge the crop box (while it is focused); hold <kbd>Shift</kbd> for 10 px</td></tr>
           <tr><th scope="row"><kbd>Shift</kbd> drag</th><td>Lock the crop to 1:1 or to one axis</td></tr>
           <tr><th scope="row"><kbd>Option</kbd> / <kbd>Alt</kbd> drag</th><td>Draw or resize the crop from its centre</td></tr>

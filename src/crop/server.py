@@ -9,16 +9,20 @@ import mimetypes
 import re
 import sys
 import uuid
+from collections.abc import Sequence
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, AsyncIterator
+from urllib.parse import urlparse
 
 from starlette.applications import Starlette
 from starlette.datastructures import UploadFile
+from starlette.middleware import Middleware
 from starlette.requests import Request
 from starlette.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
+from starlette.types import ASGIApp, Receive, Scope, Send
 
 from crop.ffmpeg.command import (
     CropSpec,
@@ -26,6 +30,7 @@ from crop.ffmpeg.command import (
     TrimSpec,
     EXPORT_PRESETS,
     build_cropdetect_command,
+    build_silencedetect_command,
     SampleStats,
     build_estimate_command,
     cut_duration,
@@ -36,6 +41,7 @@ from crop.ffmpeg.command import (
     build_thumbnail_strip_command,
     build_waveform_command,
     parse_cropdetect_output,
+    parse_silencedetect_output,
     build_export_commands,
     estimate_output_size_kb,
     export_output_duration,
@@ -46,7 +52,14 @@ from crop.ffmpeg.command import (
     plan_estimate_samples,
     resolve_cut,
 )
-from crop.ffmpeg.probe import ProbeError, async_packet_stats, async_probe_payload, async_probe_video, build_media_report
+from crop.ffmpeg.probe import (
+    ProbeError,
+    async_packet_stats,
+    async_probe_keyframes,
+    async_probe_payload,
+    async_probe_video,
+    build_media_report,
+)
 from crop.ffmpeg.runner import BatchItem, FFmpegRunner, detect_available_encoders
 from crop.registry import VideoEntry, VideoRegistry, sanitize_filename, suggest_output_path
 
@@ -169,6 +182,42 @@ def _range_file_response(request: Request, file_path: Path) -> Response:
     )
 
 
+_MUTATING_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
+
+
+class _NoCacheAppStaticFiles(StaticFiles):
+    """Force revalidation for app JS/CSS so browser caches never pair new HTML with stale CSS."""
+
+    async def get_response(self, path: str, scope: Scope) -> Response:
+        response = await super().get_response(path, scope)
+        if not path.startswith("vendor/"):
+            response.headers["Cache-Control"] = "no-cache"
+        return response
+
+
+class _SameOriginMiddleware:
+    """Block cross-origin browser writes to local endpoints while permitting same-origin/CLI calls."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] == "http" and scope.get("method") in _MUTATING_METHODS:
+            headers = {k.decode("latin1").lower(): v.decode("latin1") for k, v in scope.get("headers") or []}
+            fetch_site = headers.get("sec-fetch-site", "").strip().lower()
+            if fetch_site and fetch_site not in {"same-origin", "none"}:
+                resp = JSONResponse({"error": "Cross-origin request blocked"}, status_code=403)
+                await resp(scope, receive, send)
+                return
+            origin = headers.get("origin", "").strip()
+            host = headers.get("host", "").strip().lower()
+            if origin and host and urlparse(origin).netloc.lower() != host:
+                resp = JSONResponse({"error": "Cross-origin request blocked"}, status_code=403)
+                await resp(scope, receive, send)
+                return
+        await self.app(scope, receive, send)
+
+
 def _parse_options(payload: dict[str, Any]) -> ExportOptions:
     """Build validated `ExportOptions` from an export/batch payload (raises ValueError)."""
     return ExportOptions(
@@ -184,6 +233,8 @@ def _parse_options(payload: dict[str, Any]) -> ExportOptions:
         gif_speed=float(payload.get("gif_speed", 1)),
         gif_denoise=str(payload.get("gif_denoise", "off")),
         webm_target_kb=int(payload.get("webm_target_kb", 4000)),
+        webm_rate_mode=str(payload.get("webm_rate_mode", "size")),
+        webm_crf=int(payload.get("webm_crf", 30)),
         max_dimension=int(payload.get("max_dimension", 0)),
         speed=float(payload.get("speed", 1)),
         fps=float(payload.get("fps", 0)),
@@ -193,8 +244,11 @@ def _parse_options(payload: dict[str, Any]) -> ExportOptions:
         web_safe=bool(payload.get("web_safe", True)),
         tonemap=bool(payload.get("tonemap", True)),
         rate_mode=str(payload.get("rate_mode", "crf")),
+        stream_copy=bool(payload.get("stream_copy", False)),
         video_target_kb=int(payload.get("video_target_kb", 8000)),
         audio_format=str(payload.get("audio_format", "mp3")),
+        loudnorm=bool(payload.get("loudnorm", False)),
+        subtitle_mode=str(payload.get("subtitle_mode", "strip")),
     )
 
 
@@ -242,16 +296,10 @@ def _parse_export_payload(
     return crop, trim, segments, options, output_path
 
 
-def _unique_path(
-    directory: Path, stem: str, suffix: str, reserved: set[Path] | None = None, *, numbered: bool = False
-) -> Path:
-    """Pick `<stem><suffix>`, `<stem>_2<suffix>`, ... that neither exists nor is already reserved.
-
-    With `numbered`, every candidate carries an index (`<stem>_1<suffix>`, `<stem>_2<suffix>`, ...).
-    """
+def _unique_path(directory: Path, stem: str, suffix: str, reserved: set[Path] | None = None) -> Path:
+    """Pick `<stem><suffix>`, `<stem>_2<suffix>`, ... that neither exists nor is already reserved."""
     taken = reserved or set()
-    index = 1 if numbered else 2
-    candidate = directory / (f"{stem}_{index}{suffix}" if numbered else f"{stem}{suffix}")
+    candidate = directory / f"{stem}{suffix}"
     index = 2
     while candidate.exists() or candidate in taken:
         candidate = directory / f"{stem}_{index}{suffix}"
@@ -259,17 +307,30 @@ def _unique_path(
     return candidate
 
 
-def create_app(initial_video: Path | None = None) -> Starlette:
+def create_app(
+    initial_video: Path | None = None,
+    initial_videos: Sequence[Path] | None = None,
+) -> Starlette:
     """Create the Starlette ASGI application for the video cropper."""
     registry = VideoRegistry()
     runner = FFmpegRunner(registry.cache_dir)
 
     @asynccontextmanager
     async def lifespan(_app: Starlette) -> AsyncIterator[None]:
+        startup_paths: list[Path] = []
         if initial_video is not None:
-            resolved = initial_video.expanduser().resolve()
+            startup_paths.append(initial_video)
+        if initial_videos:
+            startup_paths.extend(initial_videos)
+        first_id: str | None = None
+        for raw_path in startup_paths:
+            resolved = raw_path.expanduser().resolve()
             metadata = await async_probe_video(resolved)
-            registry.register_local(metadata)
+            entry = registry.register_local(metadata)
+            if first_id is None:
+                first_id = entry.video_id
+        if first_id is not None:
+            registry.select(first_id)
         try:
             yield
         finally:
@@ -321,7 +382,8 @@ def create_app(initial_video: Path | None = None) -> Starlette:
                 else None
             )
             ms = round(timestamp * 1000)
-            stem = f"{meta.path.stem}_frame_{ms // 60000:02d}m{ms // 1000 % 60:02d}s{ms % 1000:03d}"
+            base_stem = Path(meta.filename).stem or "video"
+            stem = f"{base_stem}_frame_{ms // 60000:02d}m{ms // 1000 % 60:02d}s{ms % 1000:03d}"
             output_path = _unique_path(entry.default_output_path.parent, stem, f".{fmt}").resolve()
             argv = build_snapshot_command(
                 meta.path, output_path, timestamp=timestamp,
@@ -359,6 +421,46 @@ def create_app(initial_video: Path | None = None) -> Starlette:
             {"crop": {"x": norm.x, "y": norm.y, "w": norm.w, "h": norm.h}, "borders_found": not full}
         )
 
+    async def detect_silence(request: Request) -> JSONResponse:
+        entry = registry.get(request.path_params["video_id"])
+        if entry is None:
+            return JSONResponse({"error": "Video not found"}, status_code=404)
+        meta = entry.metadata
+        if not meta.has_audio:
+            return JSONResponse({"error": "This video has no audio stream."}, status_code=400)
+        try:
+            payload = await request.json() if await request.body() else {}
+        except json.JSONDecodeError:
+            payload = {}
+        try:
+            noise_db = max(-80.0, min(-5.0, float(payload.get("noise_db", -35.0))))
+            min_duration = max(0.1, min(30.0, float(payload.get("min_duration", 0.5))))
+        except (TypeError, ValueError):
+            return JSONResponse({"error": "Invalid silence detection parameters"}, status_code=400)
+        argv = build_silencedetect_command(meta.path, noise_db=noise_db, min_duration=min_duration)
+        code, _out, err = await runner.run_command(argv)
+        if code != 0:
+            tail = err.decode(errors="replace").strip().splitlines()[-1:] or ["Silence detection failed"]
+            return JSONResponse({"error": tail[0]}, status_code=500)
+        segments = parse_silencedetect_output(err.decode(errors="replace"), meta.duration)
+        return JSONResponse(
+            {"segments": [{"start": s.start, "end": s.end} for s in segments]}
+        )
+
+    async def get_keyframes(request: Request) -> JSONResponse:
+        video_id = request.path_params["video_id"]
+        entry = registry.get(video_id)
+        if entry is None:
+            return JSONResponse({"error": "Video not found"}, status_code=404)
+        cached = runner.keyframe_cache.get(video_id)
+        if cached is None:
+            try:
+                cached = await async_probe_keyframes(entry.metadata.path)
+            except ProbeError as exc:
+                return JSONResponse({"error": str(exc)}, status_code=422)
+            runner.keyframe_cache[video_id] = cached
+        return JSONResponse({"keyframes": cached})
+
     async def measure_estimate(request: Request) -> JSONResponse:
         """Estimate the output size by test-encoding a few short windows with the real settings."""
         try:
@@ -375,14 +477,17 @@ def create_app(initial_video: Path | None = None) -> Starlette:
             out_duration = export_output_duration(
                 duration=meta.duration, trim=trim, segments=segments, options=options
             )
-            if options.output_format in {"webm", "audio"} or (
-                options.output_format == "video" and options.rate_mode == "size"
+            if (
+                options.output_format == "audio"
+                or (options.output_format == "webm" and options.webm_rate_mode == "size")
+                or (options.output_format == "video" and (options.rate_mode == "size" or options.stream_copy))
             ):
-                # Targets are exact and audio bitrates are fixed: nothing to measure.
+                # Targets, fixed-bitrate audio, and stream copy do not need sample encodes.
                 norm = normalize_crop(crop, meta.display_width, meta.display_height, even_snap=True)
+                source_kbps = meta.size_bytes * 8 / 1000 / max(0.05, meta.duration)
                 est = estimate_output_size_kb(
                     options, out_duration=out_duration, crop_area_ratio=1.0,
-                    source_kbps=0.0, has_audio=meta.has_audio, crop_size=(norm.w, norm.h),
+                    source_kbps=source_kbps, has_audio=meta.has_audio, crop_size=(norm.w, norm.h),
                     source_fps=meta.fps,
                 )
                 return JSONResponse(
@@ -404,37 +509,44 @@ def create_app(initial_video: Path | None = None) -> Starlette:
         except ValueError as exc:
             return JSONResponse({"error": str(exc)}, status_code=400)
 
-        sizes: list[int] = []
-        stats: list[SampleStats] = []
-        try:
-            for argv, window in zip(argvs, windows, strict=True):
+        sem = asyncio.Semaphore(3)
+
+        async def _run_sample(
+            argv: list[str], window: TrimSpec, out_file: Path
+        ) -> tuple[int, SampleStats | None]:
+            async with sem:
                 code, _out, err = await asyncio.wait_for(runner.run_command(argv), timeout=120)
-                out_file = Path(argv[-1])
                 if code != 0 or not out_file.is_file():
                     tail = err.decode(errors="replace").strip().splitlines()[-2:]
-                    return JSONResponse(
-                        {"error": "Sample encode failed: " + " ".join(tail)}, status_code=422
-                    )
-                sizes.append(out_file.stat().st_size)
+                    raise RuntimeError("Sample encode failed: " + " ".join(tail))
+                size = out_file.stat().st_size
                 try:
-                    made = await async_packet_stats(out_file)
-                    source = await async_packet_stats(
-                        meta.path, start=window.start, length=window.end - window.start
+                    made, source = await asyncio.gather(
+                        async_packet_stats(out_file),
+                        async_packet_stats(meta.path, start=window.start, length=window.end - window.start),
                     )
                 except ProbeError:
-                    continue  # fall back to the plain extrapolation below
-                stats.append(
-                    SampleStats(
-                        seconds=window.end - window.start, key_bytes=made.key_bytes,
-                        nonkey_bytes=made.nonkey_bytes, key_count=made.key_count, frames=made.frames,
-                        other_bytes=made.other_bytes, source_bytes=source.total_bytes,
-                    )
+                    return size, None
+                return size, SampleStats(
+                    seconds=window.end - window.start, key_bytes=made.key_bytes,
+                    nonkey_bytes=made.nonkey_bytes, key_count=made.key_count, frames=made.frames,
+                    other_bytes=made.other_bytes, source_bytes=source.total_bytes,
                 )
+
+        try:
+            results = await asyncio.gather(
+                *(_run_sample(argv, window, out_file) for argv, window, out_file in zip(argvs, windows, temp_paths, strict=True))
+            )
         except TimeoutError:
             return JSONResponse({"error": "Sample encode timed out"}, status_code=504)
+        except RuntimeError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=422)
         finally:
             for path in temp_paths:
                 path.unlink(missing_ok=True)
+
+        sizes = [r[0] for r in results]
+        stats = [r[1] for r in results if r[1] is not None]
 
         speed = options.gif_speed if options.output_format == "gif" else options.speed
         if len(stats) == len(windows):
@@ -554,9 +666,10 @@ def create_app(initial_video: Path | None = None) -> Starlette:
                     normalize_crop(crop, meta.display_width, meta.display_height, even_snap=True),
                     meta.display_width, meta.display_height,
                 )
-                output = _unique_path(
-                    path.parent, path.stem if full else f"{path.stem}_cropped",
-                    forced_output_suffix(options) or ".mp4", reserved, numbered=full,
+                output = suggest_output_path(
+                    path.parent, path.stem,
+                    forced_output_suffix(options) or ".mp4",
+                    cropped=not full, reserved=reserved,
                 )
                 reserved.add(output)
                 passlog_prefix = runner.cache_dir / f"{uuid.uuid4().hex[:10]}_2pass"
@@ -600,6 +713,20 @@ def create_app(initial_video: Path | None = None) -> Starlette:
     async def get_current_video(_request: Request) -> JSONResponse:
         entry = registry.current()
         return JSONResponse({"video": entry.to_dict() if entry else None})
+
+    async def list_videos(_request: Request) -> JSONResponse:
+        return JSONResponse(
+            {
+                "current_video_id": registry.current_video_id,
+                "videos": [entry.to_dict() for entry in registry.list_entries()],
+            }
+        )
+
+    async def select_video(request: Request) -> JSONResponse:
+        entry = registry.select(request.path_params["video_id"])
+        if entry is None:
+            return JSONResponse({"error": "Video not found"}, status_code=404)
+        return JSONResponse({"video": entry.to_dict()})
 
     async def open_path(request: Request) -> JSONResponse:
         try:
@@ -669,7 +796,7 @@ def create_app(initial_video: Path | None = None) -> Starlette:
                     chunk = await upload.read(UPLOAD_CHUNK_SIZE)
                     if not chunk:
                         break
-                    out_file.write(chunk)
+                    await asyncio.to_thread(out_file.write, chunk)
         finally:
             await upload.close()
 
@@ -898,7 +1025,9 @@ def create_app(initial_video: Path | None = None) -> Starlette:
         Route("/", index, methods=["GET"]),
         Route("/api/health", health, methods=["GET"]),
         Route("/api/presets", list_presets, methods=["GET"]),
+        Route("/api/videos", list_videos, methods=["GET"]),
         Route("/api/videos/current", get_current_video, methods=["GET"]),
+        Route("/api/videos/{video_id}/select", select_video, methods=["POST"]),
         Route("/api/videos/open-path", open_path, methods=["POST"]),
         Route("/api/videos/pick-local", pick_local_file, methods=["POST"]),
         Route("/api/videos/upload", upload_video, methods=["POST"]),
@@ -906,6 +1035,8 @@ def create_app(initial_video: Path | None = None) -> Starlette:
         Route("/api/videos/{video_id}/frame", get_frame, methods=["GET"]),
         Route("/api/videos/{video_id}/snapshot", save_snapshot, methods=["POST"]),
         Route("/api/videos/{video_id}/cropdetect", detect_crop, methods=["POST"]),
+        Route("/api/videos/{video_id}/silencedetect", detect_silence, methods=["POST"]),
+        Route("/api/videos/{video_id}/keyframes", get_keyframes, methods=["GET"]),
         Route("/api/videos/{video_id}/report", media_report, methods=["GET"]),
         Route("/api/export/estimate", measure_estimate, methods=["POST"]),
         Route("/api/videos/{video_id}/output-suggestion", output_suggestion, methods=["GET"]),
@@ -921,7 +1052,11 @@ def create_app(initial_video: Path | None = None) -> Starlette:
         Route("/api/export/{job_id}/progress", export_progress, methods=["GET"]),
         Route("/api/export/{job_id}/cancel", cancel_export, methods=["POST"]),
         Route("/api/reveal", reveal_file, methods=["POST"]),
-        Mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static"),
+        Mount("/static", _NoCacheAppStaticFiles(directory=str(STATIC_DIR)), name="static"),
     ]
 
-    return Starlette(routes=routes, lifespan=lifespan)
+    return Starlette(
+        routes=routes,
+        lifespan=lifespan,
+        middleware=[Middleware(_SameOriginMiddleware)],
+    )

@@ -12,6 +12,7 @@ export function formatTime(seconds) {
 
 export class TrimBar {
   constructor({
+    scrollEl,
     track,
     dimLeft,
     dimRight,
@@ -20,6 +21,7 @@ export class TrimBar {
     handleOut,
     playheadMarker,
     hoverGuide,
+    hoverTimeEl,
     timeCurrentEl,
     timeDurationEl,
     trimDurationEl,
@@ -27,7 +29,9 @@ export class TrimBar {
     inputTrimEnd,
     onSeek,
     onTrimChange,
+    onZoomChange,
   }) {
+    this.scrollEl = scrollEl;
     this.track = track;
     this.dimLeft = dimLeft;
     this.dimRight = dimRight;
@@ -36,6 +40,7 @@ export class TrimBar {
     this.handleOut = handleOut;
     this.playheadMarker = playheadMarker;
     this.hoverGuide = hoverGuide;
+    this.hoverTimeEl = hoverTimeEl;
     this.timeCurrentEl = timeCurrentEl;
     this.timeDurationEl = timeDurationEl;
     this.trimDurationEl = trimDurationEl;
@@ -43,15 +48,37 @@ export class TrimBar {
     this.inputTrimEnd = inputTrimEnd;
     this.onSeek = onSeek;
     this.onTrimChange = onTrimChange;
+    this.onZoomChange = onZoomChange;
 
     this.duration = 0;
     this.fps = 30;
     this.currentTime = 0;
     this.trimStart = 0;
     this.trimEnd = 0;
+    this.zoom = 1;
     this.dragTarget = null;
 
     this._bindEvents();
+  }
+
+  setZoom(nextZoom, { anchorFraction } = {}) {
+    const clamped = Math.max(1, Math.min(20, Number(nextZoom) || 1));
+    const rounded = Math.round(clamped * 10) / 10;
+    const prevZoom = this.zoom;
+    this.zoom = rounded;
+    this.track.style.setProperty('--timeline-zoom', String(rounded));
+    if (this.scrollEl && prevZoom !== rounded) {
+      const frac =
+        anchorFraction !== undefined
+          ? Math.max(0, Math.min(1, anchorFraction))
+          : this.duration > 0
+            ? this.currentTime / this.duration
+            : 0;
+      const viewW = this.scrollEl.clientWidth;
+      const trackW = this.track.clientWidth;
+      this.scrollEl.scrollLeft = Math.max(0, frac * trackW - viewW / 2);
+    }
+    this.onZoomChange?.(this.zoom);
   }
 
   setDuration(duration, fps = 30) {
@@ -71,6 +98,7 @@ export class TrimBar {
     this.inputTrimEnd.disabled = false;
 
     this.timeDurationEl.textContent = formatTime(this.duration);
+    this.setZoom(1);
     this._syncUI();
   }
 
@@ -173,6 +201,12 @@ export class TrimBar {
         const pct = (t / this.duration) * 100;
         this.hoverGuide.style.left = `${pct}%`;
         this.hoverGuide.hidden = false;
+        if (this.hoverTimeEl) {
+          this.hoverTimeEl.textContent = formatTime(t);
+          const scrollRect = (this.scrollEl || this.track).getBoundingClientRect();
+          this.hoverGuide.classList.toggle('is-near-left', event.clientX - scrollRect.left < 56);
+          this.hoverGuide.classList.toggle('is-near-right', scrollRect.right - event.clientX < 56);
+        }
       }
 
       if (!this.dragTarget || !this.track.hasPointerCapture(event.pointerId)) return;
@@ -182,6 +216,19 @@ export class TrimBar {
     this.track.addEventListener('pointerleave', () => {
       if (this.hoverGuide) this.hoverGuide.hidden = true;
     });
+
+    this.track.addEventListener(
+      'wheel',
+      (event) => {
+        if (this.duration <= 0 || !(event.altKey || event.ctrlKey || event.metaKey)) return;
+        event.preventDefault();
+        const factor = event.deltaY < 0 ? 1.35 : 1 / 1.35;
+        const rect = this.track.getBoundingClientRect();
+        const anchor = rect.width > 0 ? (event.clientX - rect.left) / rect.width : 0.5;
+        this.setZoom(this.zoom * factor, { anchorFraction: anchor });
+      },
+      { passive: false },
+    );
 
     const endDrag = () => {
       this.dragTarget = null;

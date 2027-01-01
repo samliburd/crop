@@ -13,6 +13,7 @@ const el = {
   fileInput: document.getElementById('file-input'),
   openPathForm: document.getElementById('open-path-form'),
   pathInput: document.getElementById('path-input'),
+  selectVideo: document.getElementById('select-video'),
   btnInfo: document.getElementById('btn-info'),
   infoDialog: document.getElementById('info-dialog'),
   infoList: document.getElementById('info-list'),
@@ -28,6 +29,7 @@ const el = {
   cropHandles: document.getElementById('crop-handles'),
   thirdsGrid: document.getElementById('thirds-grid'),
   cropPill: document.getElementById('crop-pill'),
+  btnPreviewOrient: document.getElementById('btn-preview-orient'),
   proxyBanner: document.getElementById('proxy-banner'),
 
   btnPlay: document.getElementById('btn-play'),
@@ -36,11 +38,18 @@ const el = {
   btnStepFwd: document.getElementById('btn-step-fwd'),
   btnJumpFwd: document.getElementById('btn-jump-fwd'),
   btnSnapshot: document.getElementById('btn-snapshot'),
+  btnMute: document.getElementById('btn-mute'),
+  inputVolume: document.getElementById('input-volume'),
   btnCenterCrop: document.getElementById('btn-center-crop'),
   btnDetectCrop: document.getElementById('btn-detect-crop'),
   btnSetIn: document.getElementById('btn-set-in'),
   btnSetOut: document.getElementById('btn-set-out'),
   chkLoopTrim: document.getElementById('chk-loop-trim'),
+  btnZoomOut: document.getElementById('btn-zoom-out'),
+  btnZoomReset: document.getElementById('btn-zoom-reset'),
+  btnZoomIn: document.getElementById('btn-zoom-in'),
+  timelineScroll: document.getElementById('timeline-scroll'),
+  hoverTime: document.getElementById('hover-time'),
 
   btnResetCrop: document.getElementById('btn-reset-crop'),
   btnResetTrim: document.getElementById('btn-reset-trim'),
@@ -71,6 +80,9 @@ const el = {
   tonemapRow: document.getElementById('tonemap-row'),
   chkWebSafe: document.getElementById('chk-web-safe'),
   chkTonemap: document.getElementById('chk-tonemap'),
+  selectSubtitles: document.getElementById('select-subtitles'),
+  loudnormRow: document.getElementById('loudnorm-row'),
+  chkLoudnorm: document.getElementById('chk-loudnorm'),
   infoAdvanced: document.getElementById('info-advanced'),
   btnInfoMore: document.getElementById('btn-info-more'),
   selectRotate: document.getElementById('select-rotate'),
@@ -80,6 +92,7 @@ const el = {
   btnMeasure: document.getElementById('btn-measure'),
   btnAddSegment: document.getElementById('btn-add-segment'),
   btnCutOut: document.getElementById('btn-cut-out'),
+  btnRemoveSilence: document.getElementById('btn-remove-silence'),
   btnClearSegments: document.getElementById('btn-clear-segments'),
   segmentSummary: document.getElementById('segment-summary'),
   segmentList: document.getElementById('segment-list'),
@@ -107,8 +120,16 @@ const el = {
   timelineWave: document.getElementById('timeline-wave'),
   gifOptions: document.getElementById('gif-options'),
   videoOptions: document.getElementById('video-options'),
+  videoEncodeFields: document.getElementById('video-encode-fields'),
+  chkStreamCopy: document.getElementById('chk-stream-copy'),
+  selectX264Preset: document.getElementById('select-x264-preset'),
   webmOptions: document.getElementById('webm-options'),
+  selectWebmRateMode: document.getElementById('select-webm-rate-mode'),
+  webmSizeField: document.getElementById('webm-size-field'),
+  webmCrfField: document.getElementById('webm-crf-field'),
   inputWebmSize: document.getElementById('input-webm-size'),
+  inputWebmCrf: document.getElementById('input-webm-crf'),
+  webmCrfValue: document.getElementById('webm-crf-value'),
   inputGifDim: document.getElementById('input-gif-dim'),
   inputGifFps: document.getElementById('input-gif-fps'),
   inputGifSpeed: document.getElementById('input-gif-speed'),
@@ -136,6 +157,14 @@ const el = {
 
 const state = {
   video: null,
+  videos: [],
+  keyframes: null,
+  keyframePromise: null,
+  previewOrient: false,
+  undoStack: [],
+  redoStack: [],
+  restoringHistory: false,
+  historyTimer: null,
   measured: null,
   outputAuto: true,
   outputCropped: false,
@@ -188,12 +217,14 @@ const cropOverlay = new CropOverlay({
     el.inputW.value = String(crop.w);
     el.inputH.value = String(crop.h);
     syncOutputName();
+    scheduleHistoryPush();
     scheduleCommandPreview();
   },
   onAnnounce: announce,
 });
 
 const trimBar = new TrimBar({
+  scrollEl: el.timelineScroll,
   track: document.getElementById('timeline-track'),
   dimLeft: document.getElementById('trim-dim-left'),
   dimRight: document.getElementById('trim-dim-right'),
@@ -202,14 +233,88 @@ const trimBar = new TrimBar({
   handleOut: document.getElementById('trim-handle-out'),
   playheadMarker: document.getElementById('playhead-marker'),
   hoverGuide: document.getElementById('hover-guide'),
+  hoverTimeEl: el.hoverTime,
   timeCurrentEl: document.getElementById('time-current'),
   timeDurationEl: document.getElementById('time-duration'),
   trimDurationEl: document.getElementById('trim-duration'),
   inputTrimStart: el.inputTrimStart,
   inputTrimEnd: el.inputTrimEnd,
   onSeek: seekTo,
-  onTrimChange: () => scheduleCommandPreview(),
+  onTrimChange: () => {
+    scheduleHistoryPush();
+    scheduleCommandPreview();
+  },
+  onZoomChange: (zoom) => {
+    el.btnZoomReset.textContent = `${zoom % 1 === 0 ? zoom : zoom.toFixed(1)}×`;
+    el.btnZoomOut.disabled = !state.video || zoom <= 1;
+    el.btnZoomIn.disabled = !state.video || zoom >= 20;
+  },
 });
+
+// Undo / redo history for crop, trim and segments (debounced so a drag is one step).
+function captureEditSnapshot() {
+  return {
+    crop: { ...cropOverlay.crop },
+    trimStart: trimBar.trimStart,
+    trimEnd: trimBar.trimEnd,
+    segments: state.segments.map((s) => ({ ...s })),
+  };
+}
+
+function snapshotsEqual(a, b) {
+  return Boolean(a && b) && JSON.stringify(a) === JSON.stringify(b);
+}
+
+function pushHistoryNow() {
+  if (!state.video || state.restoringHistory) return;
+  const snap = captureEditSnapshot();
+  const top = state.undoStack[state.undoStack.length - 1];
+  if (snapshotsEqual(top, snap)) return;
+  state.undoStack.push(snap);
+  if (state.undoStack.length > 50) state.undoStack.shift();
+  state.redoStack.length = 0;
+}
+
+function scheduleHistoryPush() {
+  if (!state.video || state.restoringHistory) return;
+  clearTimeout(state.historyTimer);
+  state.historyTimer = setTimeout(pushHistoryNow, 250);
+}
+
+function applyEditSnapshot(snap) {
+  state.restoringHistory = true;
+  clearTimeout(state.historyTimer);
+  try {
+    cropOverlay.setCrop(snap.crop, { notify: true });
+    trimBar.setTrim(snap.trimStart, snap.trimEnd, { notify: true });
+    state.segments = snap.segments.map((s) => ({ ...s }));
+    renderSegments();
+  } finally {
+    state.restoringHistory = false;
+  }
+}
+
+function undoEdit() {
+  if (!state.video) return;
+  pushHistoryNow();
+  if (state.undoStack.length < 2) return;
+  const current = state.undoStack.pop();
+  state.redoStack.push(current);
+  applyEditSnapshot(state.undoStack[state.undoStack.length - 1]);
+  announce('Undone');
+}
+
+function redoEdit() {
+  if (!state.video || !state.redoStack.length) return;
+  const next = state.redoStack.pop();
+  state.undoStack.push(next);
+  applyEditSnapshot(next);
+  announce('Redone');
+}
+
+el.btnZoomOut.addEventListener('click', () => trimBar.setZoom(trimBar.zoom / 1.5));
+el.btnZoomReset.addEventListener('click', () => trimBar.setZoom(1));
+el.btnZoomIn.addEventListener('click', () => trimBar.setZoom(trimBar.zoom * 1.5));
 
 // Clip-length pill: click to type a duration; the trim end moves to start + duration.
 const clipPill = document.getElementById('trim-len-btn');
@@ -385,6 +490,73 @@ async function startProxyPolling(videoId) {
 
 // Default output names follow the crop: `<name>_cropped` when cropping, `<name>_N` otherwise.
 // Only auto-managed names are rewritten; once the user types in the field it is theirs.
+function syncOrientationPreview() {
+  const rot = Number(el.selectRotate.value) || 0;
+  const fh = el.chkFlipH.checked;
+  const fv = el.chkFlipV.checked;
+  const format = el.selectFormat.value;
+  const active = Boolean(state.video) && format !== 'audio' && !(format === 'video' && el.chkStreamCopy.checked) && (rot !== 0 || fh || fv);
+  el.btnPreviewOrient.hidden = !active;
+  if (!active) state.previewOrient = false;
+  el.btnPreviewOrient.setAttribute('aria-pressed', String(state.previewOrient));
+  el.btnPreviewOrient.textContent = state.previewOrient ? 'Exit orientation preview' : 'Preview orientation';
+  el.cropSvg.hidden = state.previewOrient;
+
+  let transform = '';
+  if (state.previewOrient && state.video) {
+    const { display_width: dw, display_height: dh } = state.video.metadata;
+    const fitScale = rot === 90 || rot === 270 ? Math.min(dw / dh, dh / dw) : 1;
+    const parts = [`scale(${fitScale})`];
+    if (rot) parts.push(`rotate(${rot}deg)`);
+    if (fh) parts.push('scaleX(-1)');
+    if (fv) parts.push('scaleY(-1)');
+    transform = parts.join(' ');
+  }
+  el.videoPlayer.style.transform = transform;
+  el.frameFallback.style.transform = transform;
+}
+
+el.btnPreviewOrient.addEventListener('click', () => {
+  state.previewOrient = !state.previewOrient;
+  syncOrientationPreview();
+});
+
+function syncPlaybackRate() {
+  const raw = el.selectFormat.value === 'gif'
+    ? Number(el.inputGifSpeed.value) || 1
+    : Number(el.inputSpeed.value) || 1;
+  const rate = Math.max(0.25, Math.min(4, Number.isFinite(raw) && raw > 0 ? raw : 1));
+  try {
+    el.videoPlayer.playbackRate = rate;
+  } catch {
+    // ignore unsupported rate in some browsers
+  }
+}
+
+function syncAudioUI() {
+  const muted = el.videoPlayer.muted || el.videoPlayer.volume === 0;
+  el.btnMute.classList.toggle('is-muted', muted);
+  el.btnMute.setAttribute('aria-pressed', String(muted));
+  el.btnMute.setAttribute('aria-label', muted ? 'Unmute preview' : 'Mute preview');
+}
+
+el.btnMute.addEventListener('click', () => {
+  if (!state.video) return;
+  el.videoPlayer.muted = !el.videoPlayer.muted;
+  if (!el.videoPlayer.muted && el.videoPlayer.volume === 0) {
+    el.videoPlayer.volume = 0.5;
+    el.inputVolume.value = 50;
+  }
+  syncAudioUI();
+});
+
+el.inputVolume.addEventListener('input', () => {
+  const vol = Math.max(0, Math.min(1, (Number(el.inputVolume.value) || 0) / 100));
+  el.videoPlayer.volume = vol;
+  el.videoPlayer.muted = vol === 0;
+  syncAudioUI();
+});
+
 function isCropApplied(crop) {
   const m = state.video?.metadata;
   if (!m) return false;
@@ -399,7 +571,7 @@ async function syncOutputName({ force = false } = {}) {
   if (cropped === state.outputCropped && !force) return;
   state.outputCropped = cropped;
   const token = ++state.outputToken;
-  const ext = (el.inputOutput.value.match(/\.[^./\\]+$/) ?? ['.mp4'])[0];
+  const ext = (el.inputOutput.value.match(/\.[^./\\]+$/) ?? [extFor(el.selectFormat.value)])[0];
   try {
     const resp = await fetch(
       `/api/videos/${state.video.video_id}/output-suggestion?cropped=${cropped ? 1 : 0}&ext=${encodeURIComponent(ext)}`,
@@ -418,10 +590,51 @@ el.inputOutput.addEventListener('input', () => {
   state.outputAuto = false;
 });
 
+async function refreshVideoList() {
+  try {
+    const resp = await fetch('/api/videos');
+    if (!resp.ok) return;
+    const data = await resp.json();
+    state.videos = data.videos || [];
+    el.selectVideo.hidden = state.videos.length < 2;
+    if (state.videos.length >= 2) {
+      el.selectVideo.replaceChildren(
+        ...state.videos.map((v) => {
+          const opt = document.createElement('option');
+          opt.value = v.video_id;
+          opt.textContent = v.metadata.filename;
+          opt.selected = v.video_id === state.video?.video_id;
+          return opt;
+        }),
+      );
+    }
+  } catch {
+    // ignore transient list failures
+  }
+}
+
+el.selectVideo.addEventListener('change', async () => {
+  const id = el.selectVideo.value;
+  if (!id || id === state.video?.video_id) return;
+  try {
+    const resp = await fetch(`/api/videos/${id}/select`, { method: 'POST' });
+    const data = await resp.json();
+    if (resp.ok && data.video) loadVideoEntry(data.video);
+  } catch (err) {
+    showResultError(err.message || String(err));
+  }
+});
+
 function loadVideoEntry(entry) {
   clearInterval(state.proxyPollTimer);
   state.proxyPollTimer = null;
   state.video = entry;
+  state.keyframes = null;
+  state.keyframePromise = null;
+  state.previewOrient = false;
+  state.undoStack = [];
+  state.redoStack = [];
+  clearTimeout(state.historyTimer);
   state.outputAuto = true;
   state.outputCropped = false;
   state.outputToken += 1;
@@ -457,6 +670,11 @@ function loadVideoEntry(entry) {
     el.btnSetIn,
     el.btnSetOut,
     el.chkLoopTrim,
+    el.btnMute,
+    el.inputVolume,
+    el.btnZoomOut,
+    el.btnZoomReset,
+    el.btnZoomIn,
     el.btnResetCrop,
     el.btnResetTrim,
     el.inputX,
@@ -473,13 +691,22 @@ function loadVideoEntry(entry) {
   ]) {
     control.disabled = false;
   }
+  el.btnRemoveSilence.disabled = !meta.has_audio;
   state.segments = [];
   renderSegments();
   loadTimelineVisuals(entry);
 
+  state.restoringHistory = true;
   cropOverlay.setDimensions(meta.display_width, meta.display_height, true);
   trimBar.setDuration(meta.duration, meta.fps);
+  state.restoringHistory = false;
+  pushHistoryNow();
   fitStageFrame();
+  syncFormatUI({ rewriteExtension: false });
+  syncAudioUI();
+  syncPlaybackRate();
+  syncOrientationPreview();
+  refreshVideoList();
 
   if (meta.browser_playable) {
     el.frameFallback.hidden = true;
@@ -498,6 +725,7 @@ function buildOptionsPayload() {
   return {
     encoder: el.selectEncoder.value,
     crf: Number(el.inputCrf.value),
+    preset: el.selectX264Preset.value,
     audio_mode: el.selectAudio.value,
     even_snap: true,
     overwrite: el.chkOverwrite.checked,
@@ -507,7 +735,10 @@ function buildOptionsPayload() {
     gif_speed: Number(el.inputGifSpeed.value) || 1,
     gif_denoise: el.selectGifDenoise.value,
     webm_target_kb: Math.max(1, Math.round((Number(el.inputWebmSize.value) || 4) * 1000)),
+    webm_rate_mode: el.selectWebmRateMode.value,
+    webm_crf: Number(el.inputWebmCrf.value),
     rate_mode: el.selectRateMode.value,
+    stream_copy: el.chkStreamCopy.checked,
     video_target_kb: Math.max(1, Math.round((Number(el.inputVideoSize.value) || 8) * 1000)),
     audio_format: el.selectAudioFormat.value,
     max_dimension: Math.max(0, Math.round(Number(el.inputMaxDim.value) || 0)),
@@ -518,6 +749,8 @@ function buildOptionsPayload() {
     flip_v: el.chkFlipV.checked,
     web_safe: el.chkWebSafe.checked,
     tonemap: el.chkTonemap.checked,
+    loudnorm: el.chkLoudnorm.checked,
+    subtitle_mode: el.selectSubtitles.value,
   };
 }
 
@@ -574,7 +807,22 @@ el.videoPlayer.addEventListener('pause', () => {
 el.videoPlayer.addEventListener('timeupdate', () => {
   const t = el.videoPlayer.currentTime;
   trimBar.setCurrentTime(t);
-  if (el.chkLoopTrim.checked && !el.videoPlayer.paused && t >= trimBar.trimEnd) {
+  if (el.videoPlayer.paused) return;
+  if (state.segments.length > 0) {
+    const inside = state.segments.some((s) => t >= s.start - 0.04 && t < s.end - 0.02);
+    if (!inside) {
+      const next = state.segments.find((s) => s.start > t - 0.02);
+      if (next) {
+        el.videoPlayer.currentTime = next.start;
+      } else if (el.chkLoopTrim.checked) {
+        el.videoPlayer.currentTime = state.segments[0].start;
+      } else {
+        el.videoPlayer.pause();
+      }
+    }
+    return;
+  }
+  if (el.chkLoopTrim.checked && t >= trimBar.trimEnd) {
     el.videoPlayer.currentTime = trimBar.trimStart;
   }
 });
@@ -582,9 +830,18 @@ el.videoPlayer.addEventListener('timeupdate', () => {
 function togglePlayback() {
   if (!state.video || state.usingFrameFallback) return;
   if (el.videoPlayer.paused) {
-    if (el.chkLoopTrim.checked && el.videoPlayer.currentTime >= trimBar.trimEnd) {
+    if (state.segments.length > 0) {
+      const t = el.videoPlayer.currentTime;
+      const inOrBefore = state.segments.find((s) => t < s.end - 0.02);
+      if (!inOrBefore) {
+        el.videoPlayer.currentTime = state.segments[0].start;
+      } else if (t < inOrBefore.start) {
+        el.videoPlayer.currentTime = inOrBefore.start;
+      }
+    } else if (el.chkLoopTrim.checked && el.videoPlayer.currentTime >= trimBar.trimEnd) {
       el.videoPlayer.currentTime = trimBar.trimStart;
     }
+    syncPlaybackRate();
     el.videoPlayer.play().catch(() => {});
   } else {
     el.videoPlayer.pause();
@@ -798,7 +1055,11 @@ function renderSizeEstimate(kb, kind) {
   }
   el.sizeEstimate.hidden = false;
   const measured = state.measured && state.measured.key === estimateKey() ? state.measured : null;
-  el.btnMeasure.hidden = kind === 'target' || el.selectFormat.value === 'audio';
+  const skipMeasure =
+    kind === 'target' ||
+    el.selectFormat.value === 'audio' ||
+    (el.selectFormat.value === 'video' && el.chkStreamCopy.checked);
+  el.btnMeasure.hidden = skipMeasure;
   if (kind === 'target') {
     el.sizeEstimate.textContent = `Target size: ${formatSizeKb(kb)}`;
   } else if (measured) {
@@ -850,24 +1111,36 @@ function extFor(format) {
 // Show only the option groups that apply to the chosen format and keep the output extension in sync.
 function syncFormatUI({ rewriteExtension = true } = {}) {
   const format = el.selectFormat.value;
+  const streamCopy = format === 'video' && el.chkStreamCopy.checked;
   el.gifOptions.hidden = format !== 'gif';
   el.webmOptions.hidden = format !== 'webm';
   el.videoOptions.hidden = format !== 'video';
+  el.videoEncodeFields.hidden = streamCopy;
   el.audioOptions.hidden = format !== 'audio';
-  el.transformOptions.hidden = format !== 'video' && format !== 'webm';
-  el.orientOptions.hidden = format === 'audio';
+  el.transformOptions.hidden = (format !== 'video' && format !== 'webm') || streamCopy;
+  el.orientOptions.hidden = format === 'audio' || streamCopy;
   el.compatOptions.hidden = format !== 'video' && format !== 'webm';
-  el.tonemapRow.hidden = !state.video?.metadata.hdr;
+  el.tonemapRow.hidden = !state.video?.metadata.hdr || streamCopy;
+  el.selectSubtitles.hidden = format !== 'video' || !state.video?.metadata.has_subtitles;
+  el.loudnormRow.hidden = format === 'gif' || (state.video && !state.video.metadata.has_audio) || el.selectAudio.value === 'mute';
   el.btnExportLabel.textContent = FORMAT_LABEL[format] ?? FORMAT_LABEL.video;
 
-  // Target-size MP4 is two-pass libx264 only; hardware encoders fall back to CRF.
+  const webmCrf = el.selectWebmRateMode.value === 'crf';
+  el.webmSizeField.hidden = webmCrf;
+  el.webmCrfField.hidden = !webmCrf;
+
+  // Target-size MP4 and speed preset are libx264 only; hardware encoders fall back to CRF.
   const sizeOption = el.selectRateMode.querySelector('md-select-option[value="size"]');
-  const canSize = el.selectEncoder.value === 'libx264';
-  if (sizeOption) sizeOption.disabled = !canSize;
-  if (!canSize && el.selectRateMode.value === 'size') el.selectRateMode.value = 'crf';
+  const isX264 = el.selectEncoder.value === 'libx264';
+  el.selectX264Preset.hidden = !isX264;
+  if (sizeOption) sizeOption.disabled = !isX264;
+  if (!isX264 && el.selectRateMode.value === 'size') el.selectRateMode.value = 'crf';
   const sizeMode = el.selectRateMode.value === 'size';
   el.crfField.hidden = sizeMode;
   el.sizeField.hidden = !sizeMode;
+
+  syncPlaybackRate();
+  syncOrientationPreview();
 
   const current = el.inputOutput.value.trim();
   if (rewriteExtension && current) {
@@ -885,6 +1158,9 @@ function onExportControlChange() {
 
 for (const control of [
   el.selectEncoder,
+  el.selectX264Preset,
+  el.chkStreamCopy,
+  el.selectWebmRateMode,
   el.selectAudio,
   el.selectRateMode,
   el.selectRotate,
@@ -892,6 +1168,8 @@ for (const control of [
   el.chkFlipV,
   el.chkWebSafe,
   el.chkTonemap,
+  el.selectSubtitles,
+  el.chkLoudnorm,
   el.inputOutput,
   el.chkOverwrite,
   el.inputGifDim,
@@ -901,6 +1179,10 @@ for (const control of [
 ]) {
   control.addEventListener('change', control === el.inputOutput ? scheduleCommandPreview : onExportControlChange);
 }
+el.inputWebmCrf.addEventListener('input', () => {
+  el.webmCrfValue.textContent = String(el.inputWebmCrf.value);
+  onExportControlChange();
+});
 for (const control of [
   el.inputGifDim,
   el.inputGifFps,
@@ -979,15 +1261,17 @@ function requestThumbnails() {
   const video = state.video;
   if (!video) return;
   const { display_width: dw, display_height: dh } = video.metadata;
-  const trackWidth = el.timelineThumbs.clientWidth;
-  if (!trackWidth) return;
-  const tiles = Math.max(2, Math.min(120, Math.round(trackWidth / (THUMB_HEIGHT * (dw / dh)))));
+  const baseWidth = el.timelineScroll?.clientWidth || el.timelineThumbs.clientWidth;
+  if (!baseWidth) return;
+  const ideal = baseWidth / (THUMB_HEIGHT * (dw / dh));
+  // Bucket to multiples of 8 (capped at 64) so minor window resizes or timeline zoom reuse cache.
+  const tiles = Math.max(8, Math.min(64, Math.ceil(ideal / 8) * 8));
   const key = `${video.video_id}:${tiles}`;
   if (state.thumbKey === key) return;
   state.thumbKey = key;
   // Placeholder tiles with the same width as the real ones pulse until the strip arrives.
   // Set on the track so the rail's tick marks line up with the tiles too.
-  el.timelineTrack.style.setProperty('--tile-w', `${trackWidth / tiles}px`);
+  el.timelineTrack.style.setProperty('--tile-w', `${baseWidth / tiles}px`);
   el.timelineThumbs.classList.add('is-loading');
   const url = `/api/videos/${video.video_id}/timeline/thumbnails?tiles=${tiles}`;
   const img = new Image();
@@ -1172,8 +1456,13 @@ function showBatchError(message) {
 }
 
 el.btnBatch.addEventListener('click', () => {
-  if (!state.batchId && !el.batchPaths.value.trim() && state.video?.source_path) {
-    el.batchPaths.value = state.video.source_path;
+  if (!state.batchId && !el.batchPaths.value.trim()) {
+    const localPaths = state.videos.map((v) => v.source_path).filter(Boolean);
+    if (localPaths.length) {
+      el.batchPaths.value = localPaths.join('\n');
+    } else if (state.video?.source_path) {
+      el.batchPaths.value = state.video.source_path;
+    }
   }
   el.batchDialog.show();
 });
@@ -1280,15 +1569,49 @@ function renderSegments() {
 el.btnAddSegment.addEventListener('click', () => {
   if (!state.video) return;
   setSegments([...state.segments, { start: trimBar.trimStart, end: trimBar.trimEnd }]);
+  pushHistoryNow();
 });
 
 el.btnCutOut.addEventListener('click', () => {
   if (!state.video) return;
   const base = state.segments.length ? state.segments : [{ start: 0, end: state.video.metadata.duration }];
   setSegments(base.flatMap((seg) => subtractRange(seg, trimBar.trimStart, trimBar.trimEnd)));
+  pushHistoryNow();
 });
 
-el.btnClearSegments.addEventListener('click', () => setSegments([]));
+el.btnRemoveSilence.addEventListener('click', async () => {
+  if (!state.video || el.btnRemoveSilence.disabled) return;
+  el.btnRemoveSilence.disabled = true;
+  el.btnRemoveSilence.textContent = 'Scanning…';
+  try {
+    const resp = await fetch(`/api/videos/${state.video.video_id}/silencedetect`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+    });
+    const data = await resp.json();
+    if (!resp.ok) throw new Error(data.error || 'Silence detection failed');
+    if (data.segments?.length) {
+      setSegments(data.segments);
+      pushHistoryNow();
+      announce(`Found ${data.segments.length} non-silent segments`);
+    } else {
+      el.exportResult.className = 'export-result';
+      el.exportResult.textContent = 'No silent stretches detected.';
+      announce('No silent stretches detected');
+    }
+  } catch (err) {
+    showResultError(err.message || String(err));
+  } finally {
+    el.btnRemoveSilence.disabled = !state.video?.metadata.has_audio;
+    el.btnRemoveSilence.textContent = 'Remove silence';
+  }
+});
+
+el.btnClearSegments.addEventListener('click', () => {
+  setSegments([]);
+  pushHistoryNow();
+});
 
 el.inputOutput.addEventListener('input', () => {
   autoResizeOutputPath();
@@ -1324,6 +1647,7 @@ function resetExportSettings() {
       else control.value = String(value);
     }
     el.crfValue.textContent = String(el.inputCrf.value);
+    el.webmCrfValue.textContent = String(el.inputWebmCrf.value);
     el.selectPreset.value = 'custom';
     syncFormatUI();
   } finally {
@@ -1369,18 +1693,21 @@ el.btnBrowseUpload.addEventListener('click', () => el.fileInput.click());
 async function openLocalPathFromInput() {
   const path = el.pathInput.value.trim();
   if (!path) return;
-  const resp = await fetch('/api/videos/open-path', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ path }),
-  });
-  const data = await resp.json();
-  if (!resp.ok) {
-    el.exportResult.textContent = data.error || 'Failed to open path';
-    el.exportResult.className = 'export-result is-error';
-    return;
+  try {
+    const resp = await fetch('/api/videos/open-path', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ path }),
+    });
+    const data = await resp.json();
+    if (!resp.ok) {
+      showResultError(data.error || 'Failed to open path');
+      return;
+    }
+    loadVideoEntry(data.video);
+  } catch (err) {
+    showResultError(err.message || 'Could not open path');
   }
-  loadVideoEntry(data.video);
 }
 
 el.openPathForm.addEventListener('submit', async (event) => {
@@ -1398,20 +1725,26 @@ el.pathInput.addEventListener('keydown', (event) => {
 async function uploadFile(file) {
   if (!file) return;
   el.exportResult.className = 'export-result';
-  el.exportResult.textContent = `Uploading ${file.name}…`;
+  const largeNote = file.size > 500 * 1024 * 1024
+    ? ` (${formatBytes(file.size)} — for local files, Open File… or pasting the path avoids copying)`
+    : '';
+  el.exportResult.textContent = `Uploading ${file.name}${largeNote}…`;
   const formData = new FormData();
   formData.append('file', file);
-  const resp = await fetch('/api/videos/upload', {
-    method: 'POST',
-    body: formData,
-  });
-  const data = await resp.json();
-  if (!resp.ok) {
-    el.exportResult.textContent = data.error || 'Upload failed';
-    el.exportResult.className = 'export-result is-error';
-    return;
+  try {
+    const resp = await fetch('/api/videos/upload', {
+      method: 'POST',
+      body: formData,
+    });
+    const data = await resp.json();
+    if (!resp.ok) {
+      showResultError(data.error || 'Upload failed');
+      return;
+    }
+    loadVideoEntry(data.video);
+  } catch (err) {
+    showResultError(err.message || 'Upload failed');
   }
-  loadVideoEntry(data.video);
 }
 
 el.fileInput.addEventListener('change', () => {
@@ -1511,6 +1844,15 @@ function scrollInspectorToEnd() {
     ?.lastElementChild?.scrollIntoView({ behavior: reduceMotion ? 'auto' : 'smooth', block: 'end' });
 }
 
+function formatEta(seconds) {
+  if (!Number.isFinite(seconds) || seconds <= 0) return '';
+  const total = Math.ceil(seconds);
+  if (total < 60) return `~${total}s left`;
+  const mins = Math.floor(total / 60);
+  const secs = total % 60;
+  return `~${mins}m ${secs}s left`;
+}
+
 el.btnExport.addEventListener('click', async () => {
   if (!state.video) return;
   el.exportResult.textContent = '';
@@ -1549,7 +1891,8 @@ el.btnExport.addEventListener('click', async () => {
       el.exportProgress.indeterminate = pct <= 0 && snap.status === 'running';
       el.exportProgress.value = pct / 100;
       el.exportPct.textContent = `${pct.toFixed(0)}%`;
-      const speedNote = snap.speed ? ` (${snap.speed})` : '';
+      const etaNote = snap.eta_seconds ? `, ${formatEta(snap.eta_seconds)}` : '';
+      const speedNote = snap.speed ? ` (${snap.speed}${etaNote})` : etaNote ? ` (${formatEta(snap.eta_seconds)})` : '';
       const passNote = snap.pass_count > 1 ? ` pass ${snap.pass_index + 1}/${snap.pass_count}` : '';
       el.exportStatusText.textContent = snap.status === 'running' ? `Encoding${passNote}…${speedNote}` : snap.status;
 
@@ -1582,10 +1925,15 @@ el.btnExport.addEventListener('click', async () => {
 
     es.onerror = () => {
       es.close();
+      const wasActive = Boolean(state.activeJobId);
       state.activeJobId = null;
       el.btnExport.disabled = false;
       el.btnCancelExport.hidden = true;
       el.exportProgress.indeterminate = false;
+      if (wasActive) {
+        el.exportStatusText.textContent = 'Disconnected';
+        showResultError('Lost connection while tracking export progress.');
+      }
     };
   } catch (err) {
     el.btnExport.disabled = false;
@@ -1708,14 +2056,50 @@ el.btnShowShortcuts.addEventListener('click', () => {
   el.shortcutsDialog.show();
 });
 
+async function ensureKeyframes() {
+  if (!state.video) return [];
+  if (state.keyframes) return state.keyframes;
+  const videoId = state.video.video_id;
+  if (!state.keyframePromise) {
+    state.keyframePromise = fetch(`/api/videos/${videoId}/keyframes`)
+      .then((r) => (r.ok ? r.json() : { keyframes: [] }))
+      .then((d) => {
+        if (state.video?.video_id === videoId) state.keyframes = d.keyframes || [];
+        return d.keyframes || [];
+      })
+      .catch(() => [])
+      .finally(() => {
+        if (state.video?.video_id === videoId) state.keyframePromise = null;
+      });
+  }
+  return state.keyframePromise;
+}
+
+async function jumpKeyframe(direction) {
+  const frames = await ensureKeyframes();
+  if (!frames.length || !state.video) return;
+  const t = trimBar.currentTime;
+  if (direction > 0) {
+    const next = frames.find((k) => k > t + 0.05);
+    if (next !== undefined) seekTo(next);
+  } else {
+    for (let i = frames.length - 1; i >= 0; i -= 1) {
+      if (frames[i] < t - 0.05) {
+        seekTo(frames[i]);
+        break;
+      }
+    }
+  }
+}
+
 // Global Keyboard Shortcuts (outside text inputs / Material fields)
 document.addEventListener('keydown', (event) => {
   if (event.defaultPrevented) return;
   if (document.querySelector('md-dialog[open]')) return;
-  const tag = event.target.tagName.toLowerCase();
+  const tag = event.target.tagName?.toLowerCase() || '';
   if (
-    event.target.matches('input, select, textarea, md-outlined-text-field, md-outlined-select') ||
-    tag.startsWith('md-') && !tag.endsWith('-button') ||
+    event.target.matches?.('input, select, textarea, md-outlined-text-field, md-outlined-select') ||
+    (tag.startsWith('md-') && !tag.endsWith('-button')) ||
     event.target === el.cropBox ||
     event.target.closest?.('.trim-handle')
   ) {
@@ -1727,15 +2111,29 @@ document.addEventListener('keydown', (event) => {
   }
   if (!state.video) return;
 
+  if ((event.metaKey || event.ctrlKey) && !event.altKey && event.key.toLowerCase() === 'z') {
+    event.preventDefault();
+    if (event.shiftKey) redoEdit();
+    else undoEdit();
+    return;
+  }
+
   if (event.code === 'Space') {
     event.preventDefault();
     togglePlayback();
   } else if (event.key === 'ArrowLeft' && !event.metaKey && !event.ctrlKey && !event.altKey) {
     event.preventDefault();
-    seekTo(trimBar.currentTime - state.seekStepSeconds);
+    if (event.shiftKey) jumpKeyframe(-1);
+    else seekTo(trimBar.currentTime - state.seekStepSeconds);
   } else if (event.key === 'ArrowRight' && !event.metaKey && !event.ctrlKey && !event.altKey) {
     event.preventDefault();
-    seekTo(trimBar.currentTime + state.seekStepSeconds);
+    if (event.shiftKey) jumpKeyframe(1);
+    else seekTo(trimBar.currentTime + state.seekStepSeconds);
+  } else if (event.key === 'm' || event.key === 'M') {
+    el.btnMute.click();
+  } else if (event.key === 'Escape' && state.previewOrient) {
+    state.previewOrient = false;
+    syncOrientationPreview();
   } else if (event.key === 'i' || event.key === 'I') {
     trimBar.setTrim(trimBar.currentTime, trimBar.trimEnd, { notify: true });
   } else if (event.key === 'o' || event.key === 'O') {

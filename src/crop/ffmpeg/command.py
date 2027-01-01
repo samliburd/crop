@@ -24,6 +24,8 @@ GIF_DENOISE_FILTERS: dict[str, str | None] = {
 }
 VALID_FORMATS: frozenset[str] = frozenset({"video", "gif", "webm", "audio"})
 VALID_RATE_MODES: frozenset[str] = frozenset({"crf", "size"})
+VALID_WEBM_RATE_MODES: frozenset[str] = frozenset({"size", "crf"})
+VALID_SUBTITLE_MODES: frozenset[str] = frozenset({"strip", "copy", "burn"})
 VALID_ROTATIONS: frozenset[int] = frozenset({0, 90, 180, 270})
 # suffix, ffmpeg audio encoder args, approximate kbps (for size estimates)
 AUDIO_FORMATS: dict[str, tuple[str, tuple[str, ...], int]] = {
@@ -120,6 +122,8 @@ class ExportOptions:
     gif_speed: float = 1.0
     gif_denoise: str = "off"  # "off" | "light" | "strong": temporal denoise to shrink grainy GIFs
     webm_target_kb: int = 4000  # two-pass VP9 target file size in KB (1 KB = 1000 bytes)
+    webm_rate_mode: str = "size"  # "size" (two-pass) | "crf" (single-pass quality)
+    webm_crf: int = 30  # VP9 CRF (0..63) when webm_rate_mode == "crf"
     # Video / WebM options (GIF keeps its own gif_* fields above)
     max_dimension: int = 0  # downscale so the longer side is at most this many px; 0 keeps size
     speed: float = 1.0  # playback speed multiplier
@@ -128,8 +132,11 @@ class ExportOptions:
     flip_h: bool = False
     flip_v: bool = False
     rate_mode: str = "crf"  # "crf" | "size" (two-pass target size, libx264 only)
+    stream_copy: bool = False  # lossless video stream copy (video only, no crop/filters/multi-segment)
     video_target_kb: int = 8000
     audio_format: str = "mp3"  # for output_format == "audio"
+    loudnorm: bool = False  # EBU R128 loudness normalization (video, WebM, audio)
+    subtitle_mode: str = "strip"  # "strip" | "copy" | "burn" (video only)
     web_safe: bool = True  # strip metadata/chapters/subs and add platform-friendly flags (video, WebM)
     tonemap: bool = True  # tone-map HDR sources to SDR BT.709 (video, WebM)
 
@@ -152,6 +159,10 @@ class ExportOptions:
             raise ValueError(f"Unsupported GIF denoise level: {self.gif_denoise!r}")
         if not (1 <= self.webm_target_kb <= MAX_TARGET_KB):
             raise ValueError(f"WebM target size must be 1..{MAX_TARGET_KB} KB, got {self.webm_target_kb}")
+        if self.webm_rate_mode not in VALID_WEBM_RATE_MODES:
+            raise ValueError(f"Unsupported WebM rate mode: {self.webm_rate_mode!r}")
+        if not (0 <= self.webm_crf <= 63):
+            raise ValueError(f"WebM CRF must be between 0 and 63, got {self.webm_crf}")
         if not math.isfinite(self.gif_speed) or not (0 < self.gif_speed <= 16):
             raise ValueError(f"GIF speed must be in (0, 16], got {self.gif_speed}")
         if not (0 <= self.max_dimension <= MAX_DIMENSION):
@@ -168,7 +179,11 @@ class ExportOptions:
             raise ValueError(f"Target size must be 1..{MAX_TARGET_KB} KB, got {self.video_target_kb}")
         if self.audio_format not in AUDIO_FORMATS:
             raise ValueError(f"Unsupported audio format: {self.audio_format!r}")
-        if self.output_format == "video" and self.rate_mode == "size" and self.encoder != "libx264":
+        if self.subtitle_mode not in VALID_SUBTITLE_MODES:
+            raise ValueError(f"Unsupported subtitle mode: {self.subtitle_mode!r}")
+        if self.stream_copy and self.output_format != "video":
+            raise ValueError("Stream copy is only available for Video (MP4) output.")
+        if self.output_format == "video" and not self.stream_copy and self.rate_mode == "size" and self.encoder != "libx264":
             raise ValueError("Target-size MP4 export needs the libx264 encoder (two-pass).")
 
 
@@ -348,12 +363,30 @@ HDR_TONEMAP_FILTERS = (
 SDR_COLOR_ARGS = ("-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv")
 
 
-def build_video_chain(crop: CropSpec | None, opts: ExportOptions, *, hdr: bool = False) -> str:
-    """Comma-joined video filters for MP4/WebM: [crop], [tone-map], orientation, scale, speed, fps.
+def _escape_filter_path(path: Path) -> str:
+    """Escape a filesystem path for ffmpeg's `subtitles=` filtergraph option."""
+    text = str(path)
+    for ch in ("\\", ":", "'", "[", "]", ",", ";"):
+        text = text.replace(ch, f"\\{ch}")
+    return text
+
+
+def build_video_chain(
+    crop: CropSpec | None,
+    opts: ExportOptions,
+    *,
+    hdr: bool = False,
+    subtitle_source: Path | None = None,
+) -> str:
+    """Comma-joined video filters for MP4/WebM: [subtitles], [crop], [tone-map], orientation, scale, speed, fps.
 
     `crop=None` means the whole frame, so the crop stage is omitted.
     """
-    stages = [f"crop={crop.w}:{crop.h}:{crop.x}:{crop.y}"] if crop is not None else []
+    stages: list[str] = []
+    if subtitle_source is not None and opts.subtitle_mode == "burn":
+        stages.append(f"subtitles='{_escape_filter_path(subtitle_source)}'")
+    if crop is not None:
+        stages.append(f"crop={crop.w}:{crop.h}:{crop.x}:{crop.y}")
     if hdr:
         stages.extend(HDR_TONEMAP_FILTERS)
     stages.extend(_orientation_filters(opts))
@@ -366,19 +399,20 @@ def build_video_chain(crop: CropSpec | None, opts: ExportOptions, *, hdr: bool =
     return ",".join(stages)
 
 
-def build_audio_chain(speed: float) -> str:
-    """`atempo` chain for a speed multiplier (each atempo instance accepts 0.5..2.0)."""
-    if speed == 1.0:
-        return ""
+def build_audio_chain(speed: float, *, loudnorm: bool = False) -> str:
+    """`atempo` and optional `loudnorm` chain for audio processing."""
     stages: list[str] = []
-    remaining = speed
-    while remaining > 2.0:
-        stages.append("atempo=2.0")
-        remaining /= 2.0
-    while remaining < 0.5:
-        stages.append("atempo=0.5")
-        remaining /= 0.5
-    stages.append(f"atempo={remaining:.6g}")
+    if speed != 1.0:
+        remaining = speed
+        while remaining > 2.0:
+            stages.append("atempo=2.0")
+            remaining /= 2.0
+        while remaining < 0.5:
+            stages.append("atempo=0.5")
+            remaining /= 0.5
+        stages.append(f"atempo={remaining:.6g}")
+    if loudnorm:
+        stages.append("loudnorm=I=-16:TP=-1.5:LRA=11")
     return ",".join(stages)
 
 
@@ -538,8 +572,8 @@ def _context(
         clip_duration=clip,
         out_duration=clip / speed,
         keep_audio=has_audio and opts.audio_mode != "mute" and not is_gif,
-        achain="" if is_gif else build_audio_chain(opts.speed),
-        hdr=source_hdr and opts.tonemap and opts.output_format in {"video", "webm"},
+        achain="" if is_gif else build_audio_chain(opts.speed, loudnorm=opts.loudnorm),
+        hdr=source_hdr and opts.tonemap and opts.output_format in {"video", "webm"} and not opts.stream_copy,
         crop_active=not crop_is_full_frame(norm_crop, frame_width, frame_height),
     )
 
@@ -555,14 +589,28 @@ def _web_output_args(opts: ExportOptions, ctx: _Context) -> list[str]:
         return []
     args: list[str] = []
     if opts.web_safe:
-        args.extend(["-map_metadata", "-1", "-map_chapters", "-1", "-sn", "-dn"])
-        args.extend(["-fflags", "+bitexact", "-flags:v", "+bitexact", "-flags:a", "+bitexact"])
-        args.extend(["-max_muxing_queue_size", "1024"])
-        if opts.output_format == "video" and opts.encoder in {"libx264", "h264_videotoolbox"}:
-            args.extend(["-profile:v", "high"])
+        args.extend(["-map_metadata", "-1", "-map_chapters", "-1"])
+        if opts.subtitle_mode != "copy":
+            args.append("-sn")
+        args.append("-dn")
+        if opts.stream_copy:
+            args.extend(["-fflags", "+bitexact", "-max_muxing_queue_size", "1024"])
+        else:
+            args.extend(["-fflags", "+bitexact", "-flags:v", "+bitexact", "-flags:a", "+bitexact"])
+            args.extend(["-max_muxing_queue_size", "1024"])
+            if opts.output_format == "video" and opts.encoder in {"libx264", "h264_videotoolbox"}:
+                args.extend(["-profile:v", "high"])
     if ctx.hdr:
         args.extend(SDR_COLOR_ARGS)
     return args
+
+
+def _subtitle_copy_args(opts: ExportOptions, output: Path, cut_len: int) -> list[str]:
+    if opts.output_format != "video" or opts.subtitle_mode != "copy":
+        return []
+    if cut_len >= 2:
+        raise ValueError("Keeping soft subtitles is not supported with multiple segments; use Strip or Burn in.")
+    return ["-c:s", "mov_text"] if output.suffix.lower() in {".mp4", ".mov", ".m4v"} else ["-c:s", "copy"]
 
 
 def _aac_args(opts: ExportOptions, bitrate_kbps: int) -> list[str]:
@@ -622,7 +670,9 @@ def build_export_command(
         Full `ffmpeg` argument list suitable for `subprocess` execution and `shlex.join`.
     """
     opts = options or ExportOptions()
-    if opts.output_format == "webm" or (opts.output_format == "video" and opts.rate_mode == "size"):
+    if (opts.output_format == "webm" and opts.webm_rate_mode == "size") or (
+        opts.output_format == "video" and not opts.stream_copy and opts.rate_mode == "size"
+    ):
         raise ValueError("This export is two-pass; use build_export_commands() instead.")
 
     ctx = _context(
@@ -665,9 +715,68 @@ def build_export_command(
         )
         return cmd
 
+    if opts.output_format == "webm":
+        vchain = build_video_chain(ctx.crop if ctx.crop_active else None, opts, hdr=ctx.hdr)
+        cmd.extend(
+            _input_and_filter_args(
+                source, ctx.cut, ctx.clip_duration, vchain, ctx.achain,
+                want_video=True, keep_audio=ctx.keep_audio, input_side_t=opts.speed != 1.0,
+            )
+        )
+        cmd.extend([
+            "-c:v", "libvpx-vp9", "-crf", str(opts.webm_crf), "-b:v", "0",
+            "-deadline", "good", "-cpu-used", "2", "-row-mt", "1", "-pix_fmt", "yuv420p",
+            *_web_output_args(opts, ctx),
+        ])
+        cmd.extend(["-c:a", "libopus", "-b:a", f"{WEBM_AUDIO_KBPS}k"] if ctx.keep_audio else ["-an"])
+        cmd.append(str(output))
+        return cmd
+
+    if opts.stream_copy:
+        if len(ctx.cut) >= 2:
+            raise ValueError("Stream copy only supports a single trim range, not multiple segments.")
+        if (
+            ctx.crop_active
+            or opts.rotate != 0
+            or opts.flip_h
+            or opts.flip_v
+            or opts.max_dimension > 0
+            or opts.speed != 1.0
+            or opts.fps > 0
+            or opts.subtitle_mode == "burn"
+        ):
+            raise ValueError(
+                "Stream copy requires full-frame video with no crop, rotation, scale, speed, FPS, or burned subtitles."
+            )
+        if ctx.cut and ctx.cut[0].start > 0.0:
+            cmd.extend(["-ss", f"{ctx.cut[0].start:.3f}"])
+        cmd.extend(["-i", str(source)])
+        if ctx.cut:
+            cmd.extend(["-t", f"{max(0.05, ctx.clip_duration):.3f}"])
+        if ctx.keep_audio and ctx.achain:
+            cmd.extend(["-af", ctx.achain])
+        cmd.extend(["-c:v", "copy", "-avoid_negative_ts", "make_zero"])
+        cmd.extend(_web_output_args(opts, ctx))
+        if not ctx.keep_audio:
+            cmd.append("-an")
+        elif opts.audio_mode == "copy" and not ctx.achain:
+            cmd.extend(["-c:a", "copy"])
+        else:
+            cmd.extend(_aac_args(opts, 192))
+        cmd.extend(_subtitle_copy_args(opts, output, len(ctx.cut)))
+        if output.suffix.lower() in {".mp4", ".mov", ".m4v"}:
+            cmd.extend(["-movflags", "+faststart"])
+        cmd.append(str(output))
+        return cmd
+
+    sub_source = source if opts.subtitle_mode == "burn" else None
+    sub_copy_args = _subtitle_copy_args(opts, output, len(ctx.cut))
+    vchain = build_video_chain(
+        ctx.crop if ctx.crop_active else None, opts, hdr=ctx.hdr, subtitle_source=sub_source
+    )
     cmd.extend(
         _input_and_filter_args(
-            source, ctx.cut, ctx.clip_duration, build_video_chain(ctx.crop if ctx.crop_active else None, opts, hdr=ctx.hdr), ctx.achain,
+            source, ctx.cut, ctx.clip_duration, vchain, ctx.achain,
             want_video=True, keep_audio=ctx.keep_audio, input_side_t=opts.speed != 1.0,
         )
     )
@@ -679,9 +788,10 @@ def build_export_command(
     elif opts.audio_mode == "copy" and not ctx.achain and len(ctx.cut) < 2:
         cmd.extend(["-c:a", "copy"])
     else:
-        # Filters (speed, concat) force a re-encode even when "copy" was requested.
+        # Filters (speed, concat, loudnorm) force a re-encode even when "copy" was requested.
         cmd.extend(_aac_args(opts, 192))
 
+    cmd.extend(sub_copy_args)
     if output.suffix.lower() in {".mp4", ".mov", ".m4v"}:
         cmd.extend(["-movflags", "+faststart"])
 
@@ -716,11 +826,13 @@ def _two_pass_commands(
 
     # Pass 1 always overwrites: its destination is the null muxer, not a real file.
     # `-pass:v` (not `-pass`) so pass 2 does not demand an audio stats log.
+    sub_copy_args = _subtitle_copy_args(opts, output, len(ctx.cut))
     pass1 = [*common("-y", False), "-pass:v", "1", "-passlogfile", passlog_prefix, "-an", "-f", "null", os.devnull]
     pass2 = [
         *common("-y" if opts.overwrite else "-n", ctx.keep_audio),
         "-pass:v", "2", "-passlogfile", passlog_prefix,
         *(audio_args if ctx.keep_audio else ["-an"]),
+        *sub_copy_args,
     ]
     if output.suffix.lower() in {".mp4", ".mov", ".m4v"}:
         pass2.extend(["-movflags", "+faststart"])
@@ -752,7 +864,11 @@ def build_webm_commands(
         source_hdr=source_hdr,
     )
     video_kbps = calculate_webm_video_bitrate(ctx.out_duration, opts.webm_target_kb, ctx.keep_audio)
-    codec_args = ["-c:v", "libvpx-vp9", "-b:v", f"{video_kbps}k", "-row-mt", "1", "-pix_fmt", "yuv420p", *_web_output_args(opts, ctx)]
+    codec_args = [
+        "-c:v", "libvpx-vp9", "-b:v", f"{video_kbps}k",
+        "-deadline", "good", "-cpu-used", "2", "-row-mt", "1", "-pix_fmt", "yuv420p",
+        *_web_output_args(opts, ctx),
+    ]
     # WebM cannot carry AAC, so "copy" and "aac" both mean Opus here.
     audio_args = ["-c:a", "libopus", "-b:a", f"{WEBM_AUDIO_KBPS}k"]
     return _two_pass_commands(
@@ -793,9 +909,11 @@ def build_x264_size_commands(
         *_web_output_args(opts, ctx),
     ]
     audio_args = _aac_args(opts, SIZE_MODE_AAC_KBPS)
+    sub_source = source if opts.subtitle_mode == "burn" else None
     return _two_pass_commands(
         source, output, ctx, opts,
-        vchain=build_video_chain(ctx.crop if ctx.crop_active else None, opts, hdr=ctx.hdr), codec_args=codec_args, audio_args=audio_args,
+        vchain=build_video_chain(ctx.crop if ctx.crop_active else None, opts, hdr=ctx.hdr, subtitle_source=sub_source),
+        codec_args=codec_args, audio_args=audio_args,
         include_progress=include_progress, passlog_prefix=passlog_prefix,
     )
 
@@ -823,9 +941,9 @@ def build_export_commands(
         "include_progress": include_progress, "segments": segments,
         "source_hdr": source_hdr,
     }
-    if options is not None and options.output_format == "webm":
+    if options is not None and options.output_format == "webm" and options.webm_rate_mode == "size":
         return build_webm_commands(source, output, passlog_prefix=passlog_prefix, **kwargs)
-    if options is not None and options.output_format == "video" and options.rate_mode == "size":
+    if options is not None and options.output_format == "video" and not options.stream_copy and options.rate_mode == "size":
         return build_x264_size_commands(source, output, passlog_prefix=passlog_prefix, **kwargs)
     return [build_export_command(source, output, **kwargs)]
 
@@ -875,7 +993,21 @@ def estimate_output_size_kb(
     a typical CRF 23 source), the encoder and the x264 preset. GIF uses a bytes-per-pixel guess.
     """
     if opts.output_format == "webm":
-        return opts.webm_target_kb, "target"
+        if opts.webm_rate_mode == "size":
+            return opts.webm_target_kb, "target"
+        video_kbps = source_kbps * max(0.01, min(1.0, crop_area_ratio)) * 0.75 * 2 ** ((32 - opts.webm_crf) / 8)
+        if crop_size is not None:
+            w, h = crop_size
+            sw, sh = _scaled_size(w, h, opts.max_dimension)
+            video_kbps *= ((sw * sh) / max(1, w * h)) ** 0.85
+        elif opts.max_dimension > 0:
+            video_kbps *= 0.75
+        if opts.fps > 0 and source_fps > opts.fps:
+            video_kbps *= (opts.fps / source_fps) ** 0.7
+        if opts.speed > 1:
+            video_kbps *= opts.speed ** 0.5
+        audio_kbps = WEBM_AUDIO_KBPS if (has_audio and opts.audio_mode != "mute") else 0
+        return round((video_kbps + audio_kbps) * out_duration / 8), "estimate"
     if opts.output_format == "audio":
         kbps = AUDIO_FORMATS[opts.audio_format][2]
         return round(kbps * out_duration / 8), "estimate"
@@ -886,6 +1018,8 @@ def estimate_output_size_kb(
         fps = min(opts.gif_fps, source_fps) if source_fps > 0 else opts.gif_fps
         bytes_per_px = {"off": 0.22, "light": 0.17, "strong": 0.13}[opts.gif_denoise]
         return round(w * h * fps * out_duration * bytes_per_px / 1000), "estimate"
+    if opts.stream_copy:
+        return round(source_kbps * out_duration / 8), "estimate"
     if opts.rate_mode == "size":
         return opts.video_target_kb, "target"
     video_kbps = source_kbps * max(0.01, min(1.0, crop_area_ratio)) * 2 ** ((23 - opts.crf) / 6)
@@ -1094,7 +1228,7 @@ def build_thumbnail_strip_command(
     cmd = ["ffmpeg", "-hide_banner", "-nostdin", "-loglevel", "error", "-y"]
     for i in range(tiles):
         t = min(last, (i + 0.5) / tiles * duration)
-        cmd.extend(["-ss", f"{t:.3f}", "-i", str(source)])
+        cmd.extend(["-noaccurate_seek", "-ss", f"{t:.3f}", "-i", str(source)])
     scaled = "".join(f"[{i}:v]scale=-2:{height},setsar=1[t{i}];" for i in range(tiles))
     stacked = "".join(f"[t{i}]" for i in range(tiles))
     cmd.extend(
@@ -1108,7 +1242,7 @@ def build_thumbnail_strip_command(
 
 def build_waveform_command(source: Path, output: Path, *, width: int = 2000, height: int = 48) -> list[str]:
     """Build the argv that renders the mono audio waveform to a white-on-black PNG."""
-    graph = f"aformat=channel_layouts=mono,showwavespic=s={int(width)}x{int(height)}:colors=white:scale=sqrt"
+    graph = f"aresample=8000,aformat=channel_layouts=mono,showwavespic=s={int(width)}x{int(height)}:colors=white:scale=sqrt"
     return [
         "ffmpeg", "-hide_banner", "-nostdin", "-loglevel", "error", "-y",
         "-i", str(source), "-vn", "-filter_complex", graph, "-frames:v", "1", str(output),
@@ -1118,10 +1252,59 @@ def build_waveform_command(source: Path, output: Path, *, width: int = 2000, hei
 def build_cropdetect_command(source: Path, *, start: float, length: float = 2.0, limit: int = 24) -> list[str]:
     """Build the argv that runs `cropdetect` over one sample window (diagnostics on stderr)."""
     return [
-        "ffmpeg", "-hide_banner", "-nostdin", "-ss", f"{max(0.0, start):.3f}", "-i", str(source),
+        "ffmpeg", "-hide_banner", "-nostdin", "-noaccurate_seek", "-ss", f"{max(0.0, start):.3f}", "-i", str(source),
         "-t", f"{max(0.5, length):.3f}", "-vf", f"cropdetect=limit={int(limit)}:round=2:reset=0",
         "-an", "-f", "null", os.devnull,
     ]
+
+
+def build_silencedetect_command(
+    source: Path, *, noise_db: float = -35.0, min_duration: float = 0.5
+) -> list[str]:
+    """Build the argv that scans audio for silent spans via `silencedetect` (stderr output)."""
+    return [
+        "ffmpeg", "-hide_banner", "-nostdin", "-i", str(source), "-vn",
+        "-af", f"silencedetect=noise={noise_db:g}dB:d={max(0.1, float(min_duration)):g}",
+        "-f", "null", os.devnull,
+    ]
+
+
+_SILENCE_START_RE = re.compile(r"silence_start:\s*(-?\d+(?:\.\d+)?)")
+_SILENCE_END_RE = re.compile(r"silence_end:\s*(-?\d+(?:\.\d+)?)")
+
+
+def parse_silencedetect_output(
+    stderr: str, duration: float, *, pad: float = 0.08
+) -> list[TrimSpec]:
+    """Invert `silencedetect` spans into kept (non-silent) segments with small speech padding."""
+    if duration <= 0.0:
+        return []
+    silences: list[tuple[float, float]] = []
+    open_start: float | None = None
+    for line in stderr.splitlines():
+        if m_start := _SILENCE_START_RE.search(line):
+            open_start = max(0.0, float(m_start.group(1)))
+        elif m_end := _SILENCE_END_RE.search(line):
+            end_t = min(duration, float(m_end.group(1)))
+            start_t = open_start if open_start is not None else 0.0
+            if end_t > start_t:
+                silences.append((start_t, end_t))
+            open_start = None
+    if open_start is not None and open_start < duration:
+        silences.append((open_start, duration))
+    if not silences:
+        return []
+
+    silences.sort()
+    kept: list[TrimSpec] = []
+    cursor = 0.0
+    for s_start, s_end in silences:
+        if s_start - cursor >= 0.05:
+            kept.append(TrimSpec(cursor, min(duration, s_start + pad)))
+        cursor = max(cursor, max(0.0, s_end - pad))
+    if duration - cursor >= 0.05:
+        kept.append(TrimSpec(cursor, duration))
+    return normalize_segments(kept, duration)
 
 
 _CROPDETECT_RE = re.compile(r"crop=(\d+):(\d+):(\d+):(\d+)")
