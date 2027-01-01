@@ -64,7 +64,7 @@
         Info
       </md-text-button>
 
-      <md-icon-button id="btn-settings" class="topbar-settings" type="button" aria-label="Appearance settings" title="Appearance">
+      <md-icon-button id="btn-settings" class="topbar-settings" type="button" aria-label="Settings" title="Settings">
         <md-icon aria-hidden="true">settings</md-icon>
       </md-icon-button>
     </header>
@@ -159,15 +159,27 @@
         <footer class="transport-bar" aria-label="Playback and trim timeline">
           <div class="transport-controls">
             <div class="transport-main">
-            <md-filled-tonal-button id="btn-play" title="Play / pause (Space)" type="button" disabled>
-              Play
-            </md-filled-tonal-button>
-            <md-outlined-button id="btn-step-back" type="button" title="Previous frame (,)" disabled>
-              −1f
-            </md-outlined-button>
-            <md-outlined-button id="btn-step-fwd" type="button" title="Next frame (.)" disabled>
-              +1f
-            </md-outlined-button>
+            <div class="transport-cluster" role="group" aria-label="Playback and seeking">
+              <div class="seek-group" role="group" aria-label="Seek backward">
+                <md-outlined-button id="btn-jump-back" type="button" title="Back 1 second" disabled>
+                  −1s
+                </md-outlined-button>
+                <md-outlined-button id="btn-step-back" type="button" title="Previous frame (,)" disabled>
+                  −1f
+                </md-outlined-button>
+              </div>
+              <md-filled-tonal-button id="btn-play" title="Play / pause (Space)" type="button" disabled>
+                Play
+              </md-filled-tonal-button>
+              <div class="seek-group" role="group" aria-label="Seek forward">
+                <md-outlined-button id="btn-step-fwd" type="button" title="Next frame (.)" disabled>
+                  +1f
+                </md-outlined-button>
+                <md-outlined-button id="btn-jump-fwd" type="button" title="Forward 1 second" disabled>
+                  +1s
+                </md-outlined-button>
+              </div>
+            </div>
             <md-outlined-button id="btn-snapshot" type="button" title="Save the current frame, cropped, as a PNG (S)" disabled>
               Save frame
             </md-outlined-button>
@@ -602,8 +614,21 @@
   </md-dialog>
 
   <md-dialog id="theme-dialog" aria-labelledby="theme-dialog-title">
-    <div slot="headline" id="theme-dialog-title">Appearance</div>
+    <div slot="headline" id="theme-dialog-title">Settings</div>
     <div slot="content" class="theme-content">
+      <section class="theme-section" aria-labelledby="playback-settings-label">
+        <h3 id="playback-settings-label" class="theme-heading md-typescale-title-small">Playback</h3>
+        <md-outlined-text-field
+          id="input-seek-step"
+          label="Arrow key seek (s)"
+          title="Seconds to jump when pressing the left or right arrow keys"
+          type="number"
+          step="any"
+          value="5"
+          autocomplete="off"
+        ></md-outlined-text-field>
+      </section>
+
       <section class="theme-section" aria-labelledby="theme-mode-label">
         <h3 id="theme-mode-label" class="theme-heading md-typescale-title-small">Mode</h3>
         <md-chip-set id="mode-chips" aria-label="Colour mode">
@@ -638,6 +663,7 @@
       <table class="shortcut-table">
         <tbody>
           <tr><th scope="row"><kbd>Space</kbd></th><td>Play / pause</td></tr>
+          <tr><th scope="row"><kbd>←</kbd> / <kbd>→</kbd></th><td>Seek back / forward (<span id="shortcut-seek-step">5</span> s; changeable in Settings)</td></tr>
           <tr><th scope="row"><kbd>I</kbd> / <kbd>O</kbd></th><td>Set trim start / end at the playhead</td></tr>
           <tr><th scope="row"><kbd>,</kbd> / <kbd>.</kbd></th><td>Step one frame back / forward</td></tr>
           <tr><th scope="row"><kbd>S</kbd></th><td>Save the current frame (cropped) as a PNG</td></tr>

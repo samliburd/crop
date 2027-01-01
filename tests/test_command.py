@@ -289,18 +289,38 @@ def test_normalize_segments_sorts_merges_and_detects_full_clip() -> None:
         normalize_segments([TrimSpec(1, 1.01)], 10.0)
 
 
-def test_multi_segment_uses_concat_graph_and_no_seek() -> None:
+def test_multi_segment_uses_seeking_inputs_and_concat() -> None:
     segs = [TrimSpec(1, 2), TrimSpec(5, 7)]
     argv = build_export_command(
         Path("in.mp4"), Path("out.mp4"), **_BASE, segments=segs, options=ExportOptions(speed=2.0)
     )
     graph = argv[argv.index("-filter_complex") + 1]
-    assert "-ss" not in argv and "-t" not in argv and "-vf" not in argv
-    assert "[0:v]trim=start=1.000:end=2.000,setpts=PTS-STARTPTS[v0]" in graph
-    assert "[0:a]atrim=start=5.000:end=7.000,asetpts=PTS-STARTPTS[a1]" in graph
-    assert "concat=n=2:v=1:a=1[vcat][acat]" in graph
+    assert argv.count("-i") == 2 and argv.count("-ss") == 2 and argv.count("-t") == 2
+    assert "-vf" not in argv
+    assert "trim=" not in graph and "atrim=" not in graph
+    assert graph.startswith("[0:v][0:a][1:v][1:a]concat=n=2:v=1:a=1[vcat][acat]")
     assert "[vcat]crop=640:360:0:0,setpts=PTS/2[vout]" in graph and "[acat]atempo=2[aout]" in graph
     assert argv.count("-map") == 2 and "copy" not in argv  # concat forces an audio re-encode
+    # Check input-side -ss / -t order and durations.
+    i0 = argv.index("-i")
+    assert argv[i0 - 4 : i0 + 2] == ["-ss", "1.000", "-t", "1.000", "-i", "in.mp4"]
+    i1 = argv.index("-i", i0 + 1)
+    assert argv[i1 - 4 : i1 + 2] == ["-ss", "5.000", "-t", "2.000", "-i", "in.mp4"]
+
+    # When there are no post-concat video/audio filters, concat outputs directly to [vout]/[aout].
+    plain = build_export_command(
+        Path("in.mp4"), Path("out.mp4"),
+        frame_width=1280, frame_height=720, duration=10.0, has_audio=True,
+        crop=CropSpec(0, 0, 1280, 720), segments=segs,
+    )
+    assert plain[plain.index("-filter_complex") + 1] == "[0:v][0:a][1:v][1:a]concat=n=2:v=1:a=1[vout][aout]"
+
+    # GIF also uses per-segment input seeking.
+    gif = build_export_command(
+        Path("in.mp4"), Path("out.gif"), **_BASE, segments=segs, options=ExportOptions(output_format="gif")
+    )
+    assert gif.count("-i") == 2 and gif.count("-ss") == 2 and gif.count("-t") == 2
+    assert gif[gif.index("-filter_complex") + 1].startswith("[0:v][1:v]concat=n=2:v=1:a=0[vcat];[vcat]")
 
 
 def test_multi_segment_without_audio_is_video_only() -> None:
@@ -309,7 +329,8 @@ def test_multi_segment_without_audio_is_video_only() -> None:
         segments=[TrimSpec(0, 1), TrimSpec(2, 3)],
     )
     graph = argv[argv.index("-filter_complex") + 1]
-    assert "atrim" not in graph and "concat=n=2:v=1:a=0[vcat]" in graph
+    assert argv.count("-i") == 2 and argv.count("-ss") == 1  # segment starting at 0 omits -ss
+    assert "[0:v][1:v]concat=n=2:v=1:a=0[vcat]" in graph
     assert "-an" in argv
 
 

@@ -31,8 +31,10 @@ const el = {
   proxyBanner: document.getElementById('proxy-banner'),
 
   btnPlay: document.getElementById('btn-play'),
+  btnJumpBack: document.getElementById('btn-jump-back'),
   btnStepBack: document.getElementById('btn-step-back'),
   btnStepFwd: document.getElementById('btn-step-fwd'),
+  btnJumpFwd: document.getElementById('btn-jump-fwd'),
   btnSnapshot: document.getElementById('btn-snapshot'),
   btnCenterCrop: document.getElementById('btn-center-crop'),
   btnDetectCrop: document.getElementById('btn-detect-crop'),
@@ -84,6 +86,8 @@ const el = {
   segmentLayer: document.getElementById('segment-layer'),
   btnSettings: document.getElementById('btn-settings'),
   themeDialog: document.getElementById('theme-dialog'),
+  inputSeekStep: document.getElementById('input-seek-step'),
+  shortcutSeekStep: document.getElementById('shortcut-seek-step'),
   btnThemeClose: document.getElementById('btn-theme-close'),
   btnShowShortcuts: document.getElementById('btn-show-shortcuts'),
   shortcutsDialog: document.getElementById('shortcuts-dialog'),
@@ -149,6 +153,7 @@ const state = {
   applyingPreset: false,
   thumbKey: null,
   canReveal: false,
+  seekStepSeconds: 5,
   batchId: null,
   batchTimer: null,
   frameFetchController: null,
@@ -217,6 +222,11 @@ clipPill.addEventListener('click', () => {
   input.className = 'clip-input';
   input.setAttribute('aria-label', 'Clip duration in seconds');
   input.value = Math.max(0, trimBar.trimEnd - trimBar.trimStart).toFixed(3);
+  const sizeClipInput = () => {
+    input.style.width = `${Math.max(8, input.value.length + 1)}ch`;
+  };
+  sizeClipInput();
+  input.addEventListener('input', sizeClipInput);
   clipValue.hidden = true;
   clipValue.after(input);
   let done = false;
@@ -440,8 +450,10 @@ function loadVideoEntry(entry) {
 
   for (const control of [
     el.btnPlay,
+    el.btnJumpBack,
     el.btnStepBack,
     el.btnStepFwd,
+    el.btnJumpFwd,
     el.btnSetIn,
     el.btnSetOut,
     el.chkLoopTrim,
@@ -581,6 +593,11 @@ function togglePlayback() {
 
 el.btnPlay.addEventListener('click', togglePlayback);
 
+el.btnJumpBack.addEventListener('click', () => {
+  if (!state.video) return;
+  seekTo(trimBar.currentTime - 1);
+});
+
 el.btnStepBack.addEventListener('click', () => {
   if (!state.video) return;
   el.videoPlayer.pause();
@@ -593,6 +610,11 @@ el.btnStepFwd.addEventListener('click', () => {
   el.videoPlayer.pause();
   const step = 1 / (state.video.metadata.fps || 30);
   seekTo(trimBar.currentTime + step);
+});
+
+el.btnJumpFwd.addEventListener('click', () => {
+  if (!state.video) return;
+  seekTo(trimBar.currentTime + 1);
 });
 
 el.btnSetIn.addEventListener('click', () => {
@@ -1664,6 +1686,22 @@ initThemeSettings({
   announce,
 });
 el.btnThemeClose.addEventListener('click', () => el.themeDialog.close());
+
+function applySeekStep(value) {
+  if (!Number.isFinite(value) || value <= 0) return false;
+  state.seekStepSeconds = value;
+  el.shortcutSeekStep.textContent = String(value);
+  return true;
+}
+
+el.inputSeekStep.addEventListener('input', () => {
+  applySeekStep(Number(el.inputSeekStep.value));
+});
+el.inputSeekStep.addEventListener('change', () => {
+  if (!applySeekStep(Number(el.inputSeekStep.value))) {
+    el.inputSeekStep.value = String(state.seekStepSeconds);
+  }
+});
 el.btnShortcutsClose.addEventListener('click', () => el.shortcutsDialog.close());
 el.btnShowShortcuts.addEventListener('click', () => {
   el.themeDialog.close();
@@ -1672,11 +1710,14 @@ el.btnShowShortcuts.addEventListener('click', () => {
 
 // Global Keyboard Shortcuts (outside text inputs / Material fields)
 document.addEventListener('keydown', (event) => {
+  if (event.defaultPrevented) return;
+  if (document.querySelector('md-dialog[open]')) return;
   const tag = event.target.tagName.toLowerCase();
   if (
     event.target.matches('input, select, textarea, md-outlined-text-field, md-outlined-select') ||
     tag.startsWith('md-') && !tag.endsWith('-button') ||
-    event.target === el.cropBox
+    event.target === el.cropBox ||
+    event.target.closest?.('.trim-handle')
   ) {
     return;
   }
@@ -1689,6 +1730,12 @@ document.addEventListener('keydown', (event) => {
   if (event.code === 'Space') {
     event.preventDefault();
     togglePlayback();
+  } else if (event.key === 'ArrowLeft' && !event.metaKey && !event.ctrlKey && !event.altKey) {
+    event.preventDefault();
+    seekTo(trimBar.currentTime - state.seekStepSeconds);
+  } else if (event.key === 'ArrowRight' && !event.metaKey && !event.ctrlKey && !event.altKey) {
+    event.preventDefault();
+    seekTo(trimBar.currentTime + state.seekStepSeconds);
   } else if (event.key === 'i' || event.key === 'I') {
     trimBar.setTrim(trimBar.currentTime, trimBar.trimEnd, { notify: true });
   } else if (event.key === 'o' || event.key === 'O') {

@@ -382,21 +382,33 @@ def build_audio_chain(speed: float) -> str:
     return ",".join(stages)
 
 
-def _concat_graph(cut: Sequence[TrimSpec], want_video: bool, want_audio: bool) -> str:
-    """Filtergraph that trims each segment and concatenates them into `[vcat]` / `[acat]`."""
-    parts: list[str] = []
+def _segment_input_args(source: Path, cut: Sequence[TrimSpec]) -> list[str]:
+    """One input-seeking `-ss <start> -t <duration> -i <source>` input per kept segment."""
+    args: list[str] = []
+    for seg in cut:
+        if seg.start > 0.0:
+            args.extend(["-ss", f"{seg.start:.3f}"])
+        args.extend(["-t", f"{max(0.05, seg.end - seg.start):.3f}", "-i", str(source)])
+    return args
+
+
+def _concat_graph(
+    count: int,
+    want_video: bool,
+    want_audio: bool,
+    *,
+    vlabel: str = "vcat",
+    alabel: str = "acat",
+) -> str:
+    """Filtergraph that concatenates `count` pre-trimmed inputs into `[vlabel]` / `[alabel]`."""
     labels: list[str] = []
-    for i, seg in enumerate(cut):
-        span = f"start={seg.start:.3f}:end={seg.end:.3f}"
+    for i in range(count):
         if want_video:
-            parts.append(f"[0:v]trim={span},setpts=PTS-STARTPTS[v{i}]")
-            labels.append(f"[v{i}]")
+            labels.append(f"[{i}:v]")
         if want_audio:
-            parts.append(f"[0:a]atrim={span},asetpts=PTS-STARTPTS[a{i}]")
-            labels.append(f"[a{i}]")
-    outs = ("[vcat]" if want_video else "") + ("[acat]" if want_audio else "")
-    parts.append(f"{''.join(labels)}concat=n={len(cut)}:v={int(want_video)}:a={int(want_audio)}{outs}")
-    return ";".join(parts)
+            labels.append(f"[{i}:a]")
+    outs = (f"[{vlabel}]" if want_video else "") + (f"[{alabel}]" if want_audio else "")
+    return f"{''.join(labels)}concat=n={count}:v={int(want_video)}:a={int(want_audio)}{outs}"
 
 
 def build_gif_filter_complex(crop: CropSpec | None, options: ExportOptions, *, cut: Sequence[TrimSpec] = ()) -> str:
@@ -415,7 +427,7 @@ def build_gif_filter_complex(crop: CropSpec | None, options: ExportOptions, *, c
         stages.append(f"scale='if(gte(iw,ih),{d},-1)':'if(gte(iw,ih),-1,{d})':flags=lanczos")
     prefix, source = "", "[0:v]"
     if len(cut) >= 2:
-        prefix, source = _concat_graph(cut, True, False) + ";", "[vcat]"
+        prefix, source = _concat_graph(len(cut), True, False) + ";", "[vcat]"
     return (
         f"{prefix}{source}{','.join(stages)},split=2[s0][s1];"
         "[s0]palettegen=max_colors=256:stats_mode=diff:reserve_transparent=0[p];"
@@ -437,12 +449,15 @@ def _input_and_filter_args(
     """Seek/trim, `-i`, and filter/map arguments shared by every non-GIF export pass."""
     args: list[str] = []
     if len(cut) >= 2:
-        parts = [_concat_graph(cut, want_video, keep_audio)]
-        if want_video:
-            parts.append(f"[vcat]{vchain or 'null'}[vout]")
-        if keep_audio:
-            parts.append(f"[acat]{achain or 'anull'}[aout]")
-        args.extend(["-i", str(source), "-filter_complex", ";".join(parts)])
+        vlabel = "vcat" if vchain else "vout"
+        alabel = "acat" if achain else "aout"
+        parts = [_concat_graph(len(cut), want_video, keep_audio, vlabel=vlabel, alabel=alabel)]
+        if want_video and vchain:
+            parts.append(f"[vcat]{vchain}[vout]")
+        if keep_audio and achain:
+            parts.append(f"[acat]{achain}[aout]")
+        args.extend(_segment_input_args(source, cut))
+        args.extend(["-filter_complex", ";".join(parts)])
         if want_video:
             args.extend(["-map", "[vout]"])
         if keep_audio:
@@ -634,11 +649,14 @@ def build_export_command(
     if opts.output_format == "gif":
         # GIF speed rescales timestamps, so -t must bound the INPUT span (before -i) or the
         # output would cover speed x the trimmed range.
-        if len(ctx.cut) == 1:
-            if ctx.cut[0].start > 0.0:
-                cmd.extend(["-ss", f"{ctx.cut[0].start:.3f}"])
-            cmd.extend(["-t", f"{max(0.05, ctx.clip_duration):.3f}"])
-        cmd.extend(["-i", str(source)])
+        if len(ctx.cut) >= 2:
+            cmd.extend(_segment_input_args(source, ctx.cut))
+        else:
+            if len(ctx.cut) == 1:
+                if ctx.cut[0].start > 0.0:
+                    cmd.extend(["-ss", f"{ctx.cut[0].start:.3f}"])
+                cmd.extend(["-t", f"{max(0.05, ctx.clip_duration):.3f}"])
+            cmd.extend(["-i", str(source)])
         cmd.extend(
             [
                 "-filter_complex", build_gif_filter_complex(ctx.crop if ctx.crop_active else None, opts, cut=ctx.cut),
